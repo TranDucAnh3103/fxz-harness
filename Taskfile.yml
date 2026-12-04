@@ -39,10 +39,10 @@ tasks:
       - go build -trimpath -tags "goolm,stdjson" -ldflags="-s -w" -o ../fxz-harness/{{.DIST_DIR}}/picoclaw ./cmd/picoclaw
 
   sync:forks:
-    desc: Fetch upstream updates for sibling ../picoclaw and ../9router forks
+    desc: Fetch upstream updates for sibling ../picoclaw and ../9router-go forks
     cmds:
       - git -C ../picoclaw fetch upstream
-      - git -C ../9router fetch upstream
+      - git -C ../9router-go fetch upstream
 
   test:
     desc: Run all unit and integration tests with race detector

@@ -8,14 +8,14 @@ Bộ tài liệu kỹ thuật đầy đủ phục vụ thiết kế, phát tri�
 f:\Build\Harness-agent\
 ├── fxz-harness\   # Repo chính (TranDucAnh3103/fxz-harness)
 ├── picoclaw\      # Fork cá nhân (fork-persional/picoclaw -> upstream sipeed/picoclaw)
-└── 9router\       # Fork cá nhân (fork-persional/9router -> upstream decolua/9router)
+└── 9router-go\    # Fork cá nhân (fork-persional/9router-go -> upstream luqman-v1/9router-go)
 ```
 
 | Thành phần | Repository | Vai trò |
 | :--- | :--- | :--- |
 | **Main Harness & MCP** | [TranDucAnh3103/fxz-harness](https://github.com/TranDucAnh3103/fxz-harness) | `mcp-jira`, `mcp-lark`, `mcp-git-sys`, `webhook-bridge`, `systemd`, docs |
 | **Agent + Discord Bot** | [fork-persional/picoclaw](https://github.com/fork-persional/picoclaw) | Lõi Go ReAct Loop, Discord Gateway, Cron, MCP Client (`../picoclaw`) |
-| **LLM API Router** | [fork-persional/9router](https://github.com/fork-persional/9router) | Xoay vòng API key, auto-fallback, RTK token saver (`../9router`, cổng `20128`) |
+| **LLM API Router (Go)** | [fork-persional/9router-go](https://github.com/fork-persional/9router-go) | Go proxy gateway (~42 MB RAM, `GOAMD64=v1`, xoay vòng API key & RTK, `../9router-go`, cổng `20128`) |
 
 * **Đặc tả kiến trúc gốc:** [Architecture Specification.md](./docs/Architecture%20Specification.md)
 * **Ngôn ngữ & Mô hình đóng gói:** Go (Golang) — 4 static binaries (`webhook-bridge`, `mcp-jira`, `mcp-lark`, `mcp-git-sys`) + `picoclaw` (`GOAMD64=v1 CGO_ENABLED=0`).
