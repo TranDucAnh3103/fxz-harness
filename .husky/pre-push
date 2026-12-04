@@ -1,0 +1,53 @@
+#!/bin/sh
+
+zero_sha="0000000000000000000000000000000000000000"
+allowed_branch_regex='^(feat|fix|chore|docs|refactor|perf|test|ci|build|hotfix)/[a-z0-9][a-z0-9._-]{1,60}$|^release/v[0-9]+\.[0-9]+\.[0-9]+$'
+
+pushed_any=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  pushed_any=1
+
+  # Block deleting protected branches
+  if [ "$local_sha" = "$zero_sha" ]; then
+    if [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
+      echo "ERROR: Deleting protected branch '$remote_ref' is forbidden." >&2
+      exit 1
+    fi
+    continue
+  fi
+
+  # Block direct push to main or master
+  if [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
+    echo "ERROR: Direct push to '$remote_ref' is forbidden." >&2
+    echo "Push a valid feature branch and open a Pull Request to merge into main." >&2
+    exit 1
+  fi
+
+  # Enforce branch naming rules for both local and remote branch names
+  remote_branch="${remote_ref#refs/heads/}"
+  if ! echo "$remote_branch" | grep -Eq "$allowed_branch_regex"; then
+    echo "ERROR: Branch name '$remote_branch' is not allowed." >&2
+    echo "Allowed patterns: feat/*, fix/*, chore/*, docs/*, refactor/*, perf/*, test/*, ci/*, build/*, hotfix/*, release/vX.Y.Z" >&2
+    echo "Example: git checkout -b feat/mcp-jira-comments" >&2
+    exit 1
+  fi
+done
+
+if [ "$pushed_any" -eq 0 ]; then
+  cur_branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+  if [ "$cur_branch" = "main" ] || [ "$cur_branch" = "master" ]; then
+    echo "ERROR: Direct push from '$cur_branch' is forbidden." >&2
+    exit 1
+  fi
+fi
+
+# Run Go checks before pushing
+unfmt=$(gofmt -l .)
+if [ -n "$unfmt" ]; then
+  echo "ERROR: Unformatted Go files detected. Run 'gofmt -w .':" >&2
+  echo "$unfmt" >&2
+  exit 1
+fi
+
+go vet ./... || exit 1
+go test -count=1 ./... || exit 1

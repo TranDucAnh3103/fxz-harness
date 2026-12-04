@@ -1,0 +1,33 @@
+#!/bin/sh
+
+branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  echo "ERROR: Direct commits on '$branch' are blocked by Husky." >&2
+  echo "Create a working branch first, e.g.: git checkout -b feat/your-change" >&2
+  exit 1
+fi
+
+# Block accidentally staged secrets or binaries
+staged_files=$(git diff --cached --name-only --diff-filter=ACM)
+for f in $staged_files; do
+  case "$f" in
+    .env|.env.*|secrets.env|*.db|*.db-wal|*.db-shm|*.sqlite|*.pem|*.key|configs/config.local.yaml|configs/config.prod.yaml|picoclaw-config.json)
+      if [ "$f" != ".env.example" ]; then
+        echo "ERROR: Sensitive or runtime file staged: $f" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+# Check gofmt on staged Go files
+staged_go=$(git diff --cached --name-only --diff-filter=ACM | grep '\.go$' || true)
+if [ -n "$staged_go" ]; then
+  unfmt=$(gofmt -l $staged_go)
+  if [ -n "$unfmt" ]; then
+    echo "ERROR: Run gofmt on staged Go files:" >&2
+    echo "$unfmt" >&2
+    exit 1
+  fi
+  go vet ./... || exit 1
+fi

@@ -63,7 +63,13 @@ $env:GOOS="linux"; $env:GOARCH="amd64"; $env:GOAMD64="v1"; $env:CGO_ENABLED="0"
 go build -trimpath -ldflags="-s -w" -o dist/linux-amd64/webhook-bridge ./cmd/webhook-bridge
 ```
 
-## 6. Available Project Skills
+## 6. Git Workflow, Commit & Branch Rules (Husky + GitHub Protection)
+
+* **Protected Branch:** `main` is protected both locally (`.husky/pre-commit`, `.husky/pre-push`) and on GitHub (PR required + `verify` & `pr-policy` CI checks). Never commit or push directly to `main`.
+* **Allowed Branch Names:** `feat/*`, `fix/*`, `chore/*`, `docs/*`, `refactor/*`, `perf/*`, `test/*`, `ci/*`, `build/*`, `hotfix/*`, `release/vX.Y.Z` (lowercase alphanumeric, `.`, `_`, `-`).
+* **Conventional Commits (Commitlint):** `<type>(<optional-scope>): <lowercase description>` (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`), max 100 chars.
+
+## 7. Available Project Skills
 
 Load the relevant skill from `.agents/skills/` (or `.claude/skills/`) before performing specialized tasks:
 * `go-p6200-build`
