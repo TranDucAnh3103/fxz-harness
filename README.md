@@ -2,13 +2,25 @@
 
 Bộ tài liệu kỹ thuật đầy đủ phục vụ thiết kế, phát triển trên máy cá nhân (Windows 11) và triển khai vận hành 24/7 trên Home Server (`homeserver310306` — Acer Aspire 5733Z).
 
-## Tổng quan nhanh
+## Tổng quan nhanh & Hệ sinh thái Fork liên kết
+
+```text
+f:\Build\Harness-agent\
+├── fxz-harness\   # Repo chính (TranDucAnh3103/fxz-harness)
+├── picoclaw\      # Fork cá nhân (fork-persional/picoclaw -> upstream sipeed/picoclaw)
+└── 9router\       # Fork cá nhân (fork-persional/9router -> upstream decolua/9router)
+```
+
+| Thành phần | Repository | Vai trò |
+| :--- | :--- | :--- |
+| **Main Harness & MCP** | [TranDucAnh3103/fxz-harness](https://github.com/TranDucAnh3103/fxz-harness) | `mcp-jira`, `mcp-lark`, `mcp-git-sys`, `webhook-bridge`, `systemd`, docs |
+| **Agent + Discord Bot** | [fork-persional/picoclaw](https://github.com/fork-persional/picoclaw) | Lõi Go ReAct Loop, Discord Gateway, Cron, MCP Client (`../picoclaw`) |
+| **LLM API Router** | [fork-persional/9router](https://github.com/fork-persional/9router) | Xoay vòng API key, auto-fallback, RTK token saver (`../9router`, cổng `20128`) |
 
 * **Đặc tả kiến trúc gốc:** [Architecture Specification.md](./docs/Architecture%20Specification.md)
-* **Ngôn ngữ & Mô hình đóng gói:** Go (Golang) — 4 static binaries (`harness-agent`, `mcp-jira`, `mcp-lark`, `mcp-git-sys`), **không dùng Docker** cho lớp Agent.
-* **Ngân sách bộ nhớ mục tiêu:** `< 100 MiB` RSS tổng cho toàn bộ cây tiến trình (`harness-agent` + 3 MCP server con qua `stdio`).
+* **Ngôn ngữ & Mô hình đóng gói:** Go (Golang) — 4 static binaries (`webhook-bridge`, `mcp-jira`, `mcp-lark`, `mcp-git-sys`) + `picoclaw` (`GOAMD64=v1 CGO_ENABLED=0`).
 * **Máy chủ đích:** `homeserver310306` (`100.123.94.61` qua Tailscale) — Intel Pentium P6200 (2C/2T, x86_64, **không hỗ trợ AVX** -> bắt buộc build với `GOAMD64=v1`), RAM 3.51 GiB, Swap 3.5 GiB, Ubuntu 24.04.5 LTS (`systemd`).
-* **Cổng mạng dự kiến của Agent:** `127.0.0.1:8090` (Webhook Receiver & Health/Metrics — không xung đột với WaveLink `8080`, MemoStack `8088`, NodePilot `17880`, MySQL `3306`).
+* **Phân bổ cổng nội bộ:** `webhook-bridge` (`127.0.0.1:8090`), `picoclaw` (`127.0.0.1:18790`), `9router` (`127.0.0.1:20128`) — không xung đột WaveLink `8080`, MemoStack `8088`, NodePilot `17880`, MySQL `3306`.
 
 ---
 

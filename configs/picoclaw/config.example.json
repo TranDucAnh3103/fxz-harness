@@ -19,13 +19,13 @@
     {
       "model_name": "9router-smart",
       "model": "openai/claude-3-7-sonnet",
-      "api_base": "https://your-9router-endpoint.example/v1",
+      "api_base": "http://127.0.0.1:20128/v1",
       "api_keys": ["REPLACE_WITH_9ROUTER_API_KEY"]
     },
     {
       "model_name": "9router-fast",
       "model": "openai/gpt-4o-mini",
-      "api_base": "https://your-9router-endpoint.example/v1",
+      "api_base": "http://127.0.0.1:20128/v1",
       "api_keys": ["REPLACE_WITH_9ROUTER_API_KEY"]
     }
   ],
