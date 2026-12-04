@@ -28,3 +28,7 @@ configs/config.prod.yaml
 Thumbs.db
 .idea/
 *.swp
+
+# Node / Husky tooling (dev-only for git hooks & MCP Inspector)
+node_modules/
+npm-debug.log*

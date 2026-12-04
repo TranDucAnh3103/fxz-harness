@@ -148,3 +148,22 @@ if [ -n "$PREV_REL" ] && [ -d "$PREV_REL" ]; then
 fi
 exit 1
 ```
+
+---
+
+## 5. Bảo vệ nhánh `main`, Quy luật Commit & Giới hạn nhánh Push (Husky + GitHub)
+
+Quy trình kiểm soát chất lượng được khóa ở **2 lớp** (Local Developer Machine + GitHub Server-Side):
+
+### 5.1. Lớp Local (Husky v9 + Commitlint)
+Cài đặt khi clone repo bằng `npm install` (chạy `husky` tự động qua `prepare` script; `node_modules/` đã nằm trong `.gitignore`):
+* **`.husky/commit-msg`:** Kiểm tra message bằng `@commitlint/config-conventional` (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`; tiêu đề chữ thường, `<= 100` ký tự).
+* **`.husky/pre-commit`:** Chặn commit trực tiếp trên `main`/`master`, chặn stage file bí mật (`.env`, `secrets.env`, `*.db`, `*.key`), kiểm tra `gofmt` và `go vet ./...` trên code Go đang stage.
+* **`.husky/pre-push`:**
+  * Chặn push trực tiếp hoặc xóa nhánh `main`/`master`.
+  * Chỉ cho phép push nhánh khớp quy tắc: `feat/*`, `fix/*`, `chore/*`, `docs/*`, `refactor/*`, `perf/*`, `test/*`, `ci/*`, `build/*`, `hotfix/*`, `release/vX.Y.Z`.
+  * Chạy `gofmt -l .`, `go vet ./...` và `go test -count=1 ./...` trước khi đẩy lên remote.
+
+### 5.2. Lớp Server-Side (GitHub Branch Protection + PR Guard)
+* **Branch Protection trên `main`:** Bắt buộc tạo Pull Request (`enforce_admins: true`), chặn force-push và xóa nhánh, bắt buộc 2 status checks (`verify` từ `ci.yml` và `pr-policy` từ `pr-guard.yml`) PASS và nhánh được cập nhật mới nhất với `main` trước khi merge.
+* **`.github/workflows/pr-guard.yml`:** Kiểm tra tên nhánh nguồn và tiêu đề PR theo chuẩn Conventional Commits ngay trên GitHub.
