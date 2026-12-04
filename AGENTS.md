@@ -8,7 +8,7 @@ This file is the canonical instruction set for all AI coding agents (Antigravity
 f:\Build\Harness-agent\
 ├── fxz-harness\   # Main repo (TranDucAnh3103/fxz-harness): 3 MCP Go servers + webhook-bridge + deploy + docs
 ├── picoclaw\      # Fork (fork-persional/picoclaw -> upstream sipeed/picoclaw): Go Agent + Discord Bot + ReAct
-└── 9router\       # Fork (fork-persional/9router -> upstream decolua/9router): LLM Router & API key rotation (:20128)
+└── 9router-go\    # Fork (fork-persional/9router-go -> upstream luqman-v1/9router-go): Go LLM Router (:20128, no-AVX)
 ```
 
 Build **Personal AI Agent & Notification Hub (`harness-agent`)** running 24/7 on a resource-constrained Linux homeserver (`homeserver310306` — Acer Aspire 5733Z).

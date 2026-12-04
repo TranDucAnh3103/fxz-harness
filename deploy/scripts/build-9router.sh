@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# Chuẩn bị bản build cho fork-persional/9router (Node.js standalone server trên cổng 20128)
+# Biên dịch fork-persional/9router-go tương thích Intel Pentium P6200 (GOAMD64=v1, CGO_ENABLED=0)
 set -euo pipefail
 
-ROUTER_REPO="${ROUTER_REPO:-https://github.com/fork-persional/9router.git}"
-ROUTER_REF="${ROUTER_REF:-master}"
-LOCAL_SIBLING_DIR="${LOCAL_SIBLING_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/9router}"
-OUT_DIR="${OUT_DIR:-/opt/9router}"
+ROUTER_REPO="${ROUTER_REPO:-https://github.com/fork-persional/9router-go.git}"
+ROUTER_REF="${ROUTER_REF:-main}"
+LOCAL_SIBLING_DIR="${LOCAL_SIBLING_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/9router-go}"
+OUT_BIN="${OUT_BIN:-./dist/linux-amd64/9router-go}"
 
 if [ -d "$LOCAL_SIBLING_DIR/.git" ]; then
-  SRC_DIR="$LOCAL_SIBLING_DIR"
+  BUILD_DIR="$LOCAL_SIBLING_DIR"
 else
-  SRC_DIR="/tmp/9router-build"
-  rm -rf "$SRC_DIR"
-  git clone --depth 1 --branch "$ROUTER_REF" "$ROUTER_REPO" "$SRC_DIR"
+  BUILD_DIR="/tmp/9router-go-build"
+  rm -rf "$BUILD_DIR"
+  git clone --depth 1 --branch "$ROUTER_REF" "$ROUTER_REPO" "$BUILD_DIR"
 fi
 
-pushd "$SRC_DIR" >/dev/null
-npm ci
-npm run build
+mkdir -p "$(dirname "$OUT_BIN")"
+OUT_ABS="$(cd "$(dirname "$OUT_BIN")" && pwd)/$(basename "$OUT_BIN")"
+
+pushd "$BUILD_DIR" >/dev/null
+export GOOS=linux
+export GOARCH=amd64
+export GOAMD64=v1
+export CGO_ENABLED=0
+./build.sh
+cp ./9router-go "$OUT_ABS"
 popd >/dev/null
 
-echo "Built fork-persional/9router in $SRC_DIR (standalone bundle: $SRC_DIR/.next/standalone)"
-echo "Deploy to $OUT_DIR and run via deploy/systemd/9router.service"
+chmod +x "$OUT_ABS"
+echo "Built fork-persional/9router-go (GOAMD64=v1 CGO_ENABLED=0) at $OUT_ABS"

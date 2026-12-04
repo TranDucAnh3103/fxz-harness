@@ -1,5 +1,5 @@
 [Unit]
-Description=9Router Local AI Gateway (fork-persional/9router)
+Description=9Router-Go AI Gateway (fork-persional/9router-go)
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
@@ -7,24 +7,26 @@ Wants=network-online.target
 Type=simple
 User=stephen
 Group=stephen
-WorkingDirectory=/opt/9router
+WorkingDirectory=/var/lib/9router
 
-Environment="NODE_ENV=production"
-Environment="HOSTNAME=127.0.0.1"
-Environment="PORT=20128"
+EnvironmentFile=/etc/9router/secrets.env
+Environment="TZ=Asia/Ho_Chi_Minh"
 Environment="DATA_DIR=/var/lib/9router"
-Environment="NODE_OPTIONS=--max-old-space-size=320"
+Environment="PORT=20128"
+Environment="GOMEMLIMIT=60MiB"
+Environment="GOGC=50"
 
-ExecStart=/usr/bin/node /opt/9router/custom-server.js --port 20128
+ExecStart=/opt/harness-agent/current/bin/9router-go serve
 
 Restart=always
 RestartSec=5s
 TimeoutStopSec=10s
 
-# Giới hạn RAM bảo vệ homeserver310306 (3.51 GiB RAM)
-MemoryHigh=320M
-MemoryMax=450M
+# Bảo vệ RAM homeserver310306 (~42 MiB baseline)
+MemoryHigh=70M
+MemoryMax=100M
 CPUQuota=80%
+TasksMax=64
 
 NoNewPrivileges=true
 PrivateTmp=true
@@ -33,7 +35,7 @@ ReadWritePaths=/var/lib/9router
 
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=9router
+SyslogIdentifier=9router-go
 
 [Install]
 WantedBy=multi-user.target
