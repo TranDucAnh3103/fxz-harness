@@ -1,0 +1,30 @@
+# Binaries & Build outputs
+/bin/
+/dist/
+/tmp/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+secrets.env
+*.pem
+*.key
+
+# Local configs & SQLite databases
+configs/config.local.yaml
+configs/config.prod.yaml
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+*.swp

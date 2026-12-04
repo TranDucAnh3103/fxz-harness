@@ -1,0 +1,62 @@
+version: '3'
+
+vars:
+  BIN_DIR: bin
+  DIST_DIR: dist/linux-amd64
+  LDFLAGS: -s -w
+
+tasks:
+  build:local:
+    desc: Build all 4 custom Go binaries for local Windows dev
+    cmds:
+      - go build -o {{.BIN_DIR}}/webhook-bridge.exe ./cmd/webhook-bridge
+      - go build -o {{.BIN_DIR}}/mcp-jira.exe ./cmd/mcp-jira
+      - go build -o {{.BIN_DIR}}/mcp-lark.exe ./cmd/mcp-lark
+      - go build -o {{.BIN_DIR}}/mcp-git-sys.exe ./cmd/mcp-git-sys
+
+  build:linux-p6200:
+    desc: Cross-compile static binaries for Intel Pentium P6200 (GOAMD64=v1)
+    env:
+      GOOS: linux
+      GOARCH: amd64
+      GOAMD64: v1
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/webhook-bridge ./cmd/webhook-bridge
+      - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-jira ./cmd/mcp-jira
+      - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-lark ./cmd/mcp-lark
+      - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-git-sys ./cmd/mcp-git-sys
+
+  test:
+    desc: Run all unit and integration tests with race detector
+    cmds:
+      - go test -race -count=1 ./...
+
+  lint:
+    desc: Run go vet and golangci-lint
+    cmds:
+      - go vet ./...
+      - golangci-lint run ./...
+
+  sync:skills:
+    desc: Sync .agents/skills to .claude/skills
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/sync-skills.ps1
+
+  inspect:jira:
+    desc: Open MCP Inspector for mcp-jira
+    deps: [build:local]
+    cmds:
+      - npx @modelcontextprotocol/inspector ./{{.BIN_DIR}}/mcp-jira.exe
+
+  inspect:lark:
+    desc: Open MCP Inspector for mcp-lark
+    deps: [build:local]
+    cmds:
+      - npx @modelcontextprotocol/inspector ./{{.BIN_DIR}}/mcp-lark.exe
+
+  inspect:gitsys:
+    desc: Open MCP Inspector for mcp-git-sys
+    deps: [build:local]
+    cmds:
+      - npx @modelcontextprotocol/inspector ./{{.BIN_DIR}}/mcp-git-sys.exe

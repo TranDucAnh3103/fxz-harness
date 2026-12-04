@@ -1,0 +1,88 @@
+{
+  "version": 3,
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 18790
+  },
+  "agents": {
+    "defaults": {
+      "workspace": "/var/lib/harness-agent/picoclaw-workspace",
+      "restrict_to_workspace": true,
+      "model_name": "9router-smart",
+      "max_tokens": 4096,
+      "context_window": 32768,
+      "temperature": 0.3,
+      "max_tool_iterations": 8
+    }
+  },
+  "model_list": [
+    {
+      "model_name": "9router-smart",
+      "model": "openai/claude-3-7-sonnet",
+      "api_base": "https://your-9router-endpoint.example/v1",
+      "api_keys": ["REPLACE_WITH_9ROUTER_API_KEY"]
+    },
+    {
+      "model_name": "9router-fast",
+      "model": "openai/gpt-4o-mini",
+      "api_base": "https://your-9router-endpoint.example/v1",
+      "api_keys": ["REPLACE_WITH_9ROUTER_API_KEY"]
+    }
+  ],
+  "channels": {
+    "discord": {
+      "enabled": true,
+      "type": "discord",
+      "token": "REPLACE_WITH_DISCORD_BOT_TOKEN",
+      "allow_from": ["REPLACE_WITH_YOUR_DISCORD_USER_ID"],
+      "placeholder": {
+        "enabled": true,
+        "text": ["Đang truy vấn công cụ và phân tích..."]
+      },
+      "group_trigger": {
+        "mention_only": true,
+        "prefixes": ["/ask", "!agent"]
+      }
+    }
+  },
+  "tools": {
+    "mcp": {
+      "enabled": true,
+      "servers": {
+        "jira": {
+          "enabled": true,
+          "type": "stdio",
+          "command": "/opt/harness-agent/current/bin/mcp-jira",
+          "args": [],
+          "env": {
+            "JIRA_BASE_URL": "https://your-domain.atlassian.net",
+            "JIRA_EMAIL": "you@example.com",
+            "JIRA_API_TOKEN": "REPLACE_WITH_JIRA_API_TOKEN"
+          }
+        },
+        "lark": {
+          "enabled": true,
+          "type": "stdio",
+          "command": "/opt/harness-agent/current/bin/mcp-lark",
+          "args": [],
+          "env": {
+            "LARK_APP_ID": "cli_replace_me",
+            "LARK_APP_SECRET": "REPLACE_WITH_LARK_SECRET",
+            "LARK_USER_OPEN_ID": "ou_replace_me"
+          }
+        },
+        "git-sys": {
+          "enabled": true,
+          "type": "stdio",
+          "command": "/opt/harness-agent/current/bin/mcp-git-sys",
+          "args": [],
+          "env": {
+            "GITHUB_TOKEN": "REPLACE_WITH_GITHUB_TOKEN",
+            "GITLAB_TOKEN": "REPLACE_WITH_GITLAB_TOKEN",
+            "TUNNEL_LOG_PATHS": "wavelink=/home/stephen/quick-tunnel.log,memostack=/home/stephen/memostack/quick-tunnel.log,nodepilot=/home/stephen/nodepilot/quick-tunnel.log,harness=/home/stephen/harness-agent-tunnel.log"
+          }
+        }
+      }
+    }
+  }
+}

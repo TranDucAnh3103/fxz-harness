@@ -1,0 +1,38 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Launch harness-agent (dev)",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/cmd/agent",
+      "args": ["-config", "${workspaceFolder}/configs/config.dev.example.yaml"],
+      "envFile": "${workspaceFolder}/.env"
+    },
+    {
+      "name": "Launch mcp-jira",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/cmd/mcp-jira",
+      "envFile": "${workspaceFolder}/.env"
+    },
+    {
+      "name": "Launch mcp-lark",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/cmd/mcp-lark",
+      "envFile": "${workspaceFolder}/.env"
+    },
+    {
+      "name": "Launch mcp-git-sys",
+      "type": "go",
+      "request": "launch",
+      "mode": "debug",
+      "program": "${workspaceFolder}/cmd/mcp-git-sys",
+      "envFile": "${workspaceFolder}/.env"
+    }
+  ]
+}
