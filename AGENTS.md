@@ -1,16 +1,23 @@
 # AGENTS.md — Harness Agent Project Rules (Single Source of Truth)
 
-This file is the canonical instruction set for all AI coding agents (Antigravity, Gemini CLI, Claude Code, Codex, Cursor) working in `f:\Build\Harness-agent`.
+This file is the canonical instruction set for all AI coding agents (Antigravity, Gemini CLI, Claude Code, Codex, Cursor) working in `f:\Build\Harness-agent\fxz-harness`.
 
-## 1. Project Mission & Hybrid Architecture (PicoClaw + Custom Go Extensions)
+## 1. Project Mission & Multi-Repo Workspace (`f:\Build\Harness-agent`)
+
+```text
+f:\Build\Harness-agent\
+├── fxz-harness\   # Main repo (TranDucAnh3103/fxz-harness): 3 MCP Go servers + webhook-bridge + deploy + docs
+├── picoclaw\      # Fork (fork-persional/picoclaw -> upstream sipeed/picoclaw): Go Agent + Discord Bot + ReAct
+└── 9router\       # Fork (fork-persional/9router -> upstream decolua/9router): LLM Router & API key rotation (:20128)
+```
 
 Build **Personal AI Agent & Notification Hub (`harness-agent`)** running 24/7 on a resource-constrained Linux homeserver (`homeserver310306` — Acer Aspire 5733Z).
 
-* **Core Agent + Discord Bot + ReAct + Cron = `sipeed/picoclaw` (Open-Source Go):**
-  * Built from source with `GOAMD64=v1 CGO_ENABLED=0` via `deploy/scripts/build-picoclaw.sh` (`< 20 MiB RSS`).
-  * Handles Discord Gateway WebSocket (`channels.discord` + `allow_from`), ReAct tool-calling loop (`pkg/agent`), Cron jobs, and LLM routing to **9Router** (`model_list` OpenAI-compatible `/v1`).
-  * Configured via `configs/picoclaw/config.example.json` and `picoclaw-workspace/` (`AGENTS.md`, `SOUL.md`, `USER.md`, `HEARTBEAT.md`).
-* **Custom Go Monorepo (`f:\Build\Harness-agent` -> 4 static binaries):**
+* **Core Agent + Discord Bot + ReAct + Cron = `fork-persional/picoclaw` (`../picoclaw`):**
+  * Built from source with `GOAMD64=v1 CGO_ENABLED=0` via `task build:picoclaw` or `deploy/scripts/build-picoclaw.sh`.
+  * Handles Discord Gateway WebSocket (`channels.discord` + `allow_from`), ReAct tool-calling loop (`pkg/agent`), Cron jobs, and LLM routing to local **9Router** (`http://127.0.0.1:20128/v1`).
+  * Configured via `configs/picoclaw/config.example.json` and `picoclaw-workspace/` (`AGENTS.md`, `HEARTBEAT.md`).
+* **Custom Go Monorepo (`TranDucAnh3103/fxz-harness` -> 4 static binaries):**
   1. `cmd/webhook-bridge` -> `webhook-bridge` (HTTP receiver on `127.0.0.1:8090` for GitHub/GitLab PR webhooks, HMAC/Token verify, SQLite dedup, 9Router summary, Discord push, `/healthz`, `/metrics`).
   2. `cmd/mcp-jira` -> `mcp-jira` (stdio MCP server with Jira pre-filtering).
   3. `cmd/mcp-lark` -> `mcp-lark` (stdio MCP server for Lark Calendar/Tasks with token cache & pre-filtering).

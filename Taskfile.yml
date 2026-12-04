@@ -27,6 +27,23 @@ tasks:
       - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-lark ./cmd/mcp-lark
       - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-git-sys ./cmd/mcp-git-sys
 
+  build:picoclaw:
+    desc: Cross-compile sibling ../picoclaw (fork-persional/picoclaw) for Pentium P6200
+    dir: ../picoclaw
+    env:
+      GOOS: linux
+      GOARCH: amd64
+      GOAMD64: v1
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -trimpath -tags "goolm,stdjson" -ldflags="-s -w" -o ../fxz-harness/{{.DIST_DIR}}/picoclaw ./cmd/picoclaw
+
+  sync:forks:
+    desc: Fetch upstream updates for sibling ../picoclaw and ../9router forks
+    cmds:
+      - git -C ../picoclaw fetch upstream
+      - git -C ../9router fetch upstream
+
   test:
     desc: Run all unit and integration tests with race detector
     cmds:
