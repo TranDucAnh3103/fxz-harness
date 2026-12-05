@@ -17,6 +17,7 @@ import (
 func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	dbPath := flag.String("db", envOr("SQLITE_PATH", "/opt/harness-agent/data/webhook-bridge.db"), "SQLite database path")
+	memoryDir := flag.String("memory-dir", envOr("FXZ_MEMORY_DIR", "/opt/harness-agent/data/picoclaw-workspace/memory"), "PicoClaw workspace memory directory")
 	flag.Parse()
 	if *showVersion {
 		fmt.Fprintf(os.Stderr, "mcp-state %s (%s)\n", version.Version, version.GitCommit)
@@ -34,7 +35,8 @@ func main() {
 	}
 	defer func() { _ = st.Close() }()
 
-	srv := mcpstate.NewServer(st, logger)
+	syncer := mcpstate.NewMemorySyncer(*memoryDir)
+	srv := mcpstate.NewServerWithSyncer(st, syncer, logger)
 	if err := srv.ServeStdio(ctx); err != nil {
 		logger.Error("mcp-state stopped with error", "error", err)
 		os.Exit(1)

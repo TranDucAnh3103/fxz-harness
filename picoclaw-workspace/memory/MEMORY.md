@@ -11,3 +11,8 @@
 - **Địa điểm thời tiết mặc định:** Thủ Đức, TP.HCM và Quận 1, TP.HCM
 - **Lark Base Học tập:** Wiki Node `YZCfwQBVxiKeT1k5WhllKUVZgSb`, Table `Học kỳ IV` (`tbld4Hu9QvsgH5J8`)
 - **Máy chủ vận hành:** `homeserver310306` (`Asia/Ho_Chi_Minh`, UTC+7)
+
+<!-- AUTO_LEARNED_START -->
+## Hồ sơ & Thói quen đã tự học
+- _(Chưa có mục tự học nào.)_
+<!-- AUTO_LEARNED_END -->
