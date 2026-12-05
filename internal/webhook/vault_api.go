@@ -118,6 +118,47 @@ func (s *Server) handleVaultMemoConnect(w http.ResponseWriter, r *http.Request) 
 	if in.BaseURL == "" {
 		in.BaseURL = "http://127.0.0.1:8088"
 	}
+	if strings.TrimSpace(in.Alias) == "" {
+		in.Alias = strings.TrimSpace(in.Email)
+	}
+
+	if strings.TrimSpace(in.Password) == "" {
+		user, err := mcpeco.LookupMemoStackUserByEmail(r.Context(), in.Email)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !user.Found {
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("Không tìm thấy email `%s` trong MemoStack (hãy đăng nhập web %s bằng Google trước).", in.Email, mcpeco.MemoStackFrontendURL))
+			return
+		}
+		if strings.EqualFold(user.Status, "BLOCKED") {
+			writeJSONError(w, http.StatusForbidden, "Tài khoản MemoStack này đang bị khóa (BLOCKED).")
+			return
+		}
+		if s.linkPortal == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "Link portal chưa sẵn sàng.")
+			return
+		}
+		tok, err := s.linkPortal.CreateMemoLink(in.Alias, user.Email, user.ID, user.Username, in.BaseURL)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		pubBase := strings.TrimRight(strings.TrimSpace(os.Getenv("LINK_PORTAL_PUBLIC_URL")), "/")
+		if pubBase == "" {
+			pubBase = "http://100.123.94.61:8091"
+		}
+		linkURL := fmt.Sprintf("%s/link/memo?token=%s", pubBase, tok)
+		writeJSONOK(w, map[string]any{
+			"ok":       true,
+			"stage":    "need_link_confirm",
+			"link_url": linkURL,
+			"message":  fmt.Sprintf("Đã tìm thấy tài khoản Google MemoStack **`%s`** (%s — không cần mật khẩu).\nBấm vào liên kết Tailscale riêng tư bên dưới trong vòng 10 phút để xác nhận nối với FXZ harness:\n%s", user.Username, user.Email, linkURL),
+		})
+		return
+	}
+
 	memo := mcpeco.NewMemoClient(s.vault)
 	if _, err := memo.Authenticate(r.Context(), in.BaseURL, in.Email, in.Password); err != nil {
 		writeJSONError(w, http.StatusUnauthorized, "Đăng nhập MemoStack thất bại: "+err.Error())

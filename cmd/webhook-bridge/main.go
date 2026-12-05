@@ -121,11 +121,31 @@ func main() {
 		}
 	}()
 
+	var portalSrv *http.Server
+	if portalAddr := strings.TrimSpace(os.Getenv("LINK_PORTAL_LISTEN_ADDR")); portalAddr != "" {
+		portalSrv = &http.Server{
+			Addr:              portalAddr,
+			Handler:           whSrv.LinkPortalHandler(),
+			ReadHeaderTimeout: 5 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		go func() {
+			logger.Info("link portal listening", "addr", portalAddr)
+			if err := portalSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Warn("link portal stopped", "addr", portalAddr, "error", err)
+			}
+		}()
+	}
+
 	<-ctx.Done()
 	logger.Info("shutting down webhook-bridge")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	if portalSrv != nil {
+		_ = portalSrv.Shutdown(shutdownCtx)
+	}
 
 	done := make(chan struct{})
 	go func() {
