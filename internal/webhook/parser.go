@@ -13,6 +13,8 @@ type PREvent struct {
 	Repo       string
 	PRNumber   int
 	HeadSHA    string
+	BaseBranch string
+	HeadBranch string
 	Title      string
 	Author     string
 	URL        string
@@ -46,8 +48,12 @@ func ParseGitHubPR(body []byte, eventName, deliveryID string) (PREvent, bool, er
 			User  struct {
 				Login string `json:"login"`
 			} `json:"user"`
+			Base struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
 			Head struct {
 				SHA string `json:"sha"`
+				Ref string `json:"ref"`
 			} `json:"head"`
 		} `json:"pull_request"`
 		Repository struct {
@@ -70,6 +76,8 @@ func ParseGitHubPR(body []byte, eventName, deliveryID string) (PREvent, bool, er
 		Repo:       raw.Repository.FullName,
 		PRNumber:   raw.Number,
 		HeadSHA:    raw.PullRequest.Head.SHA,
+		BaseBranch: raw.PullRequest.Base.Ref,
+		HeadBranch: raw.PullRequest.Head.Ref,
 		Title:      raw.PullRequest.Title,
 		Author:     raw.PullRequest.User.Login,
 		URL:        raw.PullRequest.HTML,
@@ -89,12 +97,14 @@ func ParseGitLabMR(body []byte, eventName, deliveryID string) (PREvent, bool, er
 			PathWithNamespace string `json:"path_with_namespace"`
 		} `json:"project"`
 		ObjectAttributes struct {
-			IID        int    `json:"iid"`
-			Title      string `json:"title"`
-			URL        string `json:"url"`
-			Action     string `json:"action"`
-			WorkInProg bool   `json:"work_in_progress"`
-			LastCommit struct {
+			IID          int    `json:"iid"`
+			Title        string `json:"title"`
+			URL          string `json:"url"`
+			Action       string `json:"action"`
+			SourceBranch string `json:"source_branch"`
+			TargetBranch string `json:"target_branch"`
+			WorkInProg   bool   `json:"work_in_progress"`
+			LastCommit   struct {
 				ID string `json:"id"`
 			} `json:"last_commit"`
 		} `json:"object_attributes"`
@@ -115,6 +125,8 @@ func ParseGitLabMR(body []byte, eventName, deliveryID string) (PREvent, bool, er
 		Repo:       raw.Project.PathWithNamespace,
 		PRNumber:   raw.ObjectAttributes.IID,
 		HeadSHA:    raw.ObjectAttributes.LastCommit.ID,
+		BaseBranch: raw.ObjectAttributes.TargetBranch,
+		HeadBranch: raw.ObjectAttributes.SourceBranch,
 		Title:      raw.ObjectAttributes.Title,
 		Author:     raw.User.Username,
 		URL:        raw.ObjectAttributes.URL,

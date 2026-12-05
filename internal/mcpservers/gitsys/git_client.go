@@ -18,13 +18,15 @@ import (
 
 // OpenPR represents a lightweight open GitHub Pull Request summary for polling & listing.
 type OpenPR struct {
-	Number    int    `json:"number"`
-	Title     string `json:"title"`
-	Author    string `json:"author"`
-	HeadSHA   string `json:"head_sha"`
-	Draft     bool   `json:"draft"`
-	URL       string `json:"url"`
-	UpdatedAt string `json:"updated_at"`
+	Number     int    `json:"number"`
+	Title      string `json:"title"`
+	Author     string `json:"author"`
+	BaseBranch string `json:"base_branch,omitempty"`
+	HeadBranch string `json:"head_branch,omitempty"`
+	HeadSHA    string `json:"head_sha"`
+	Draft      bool   `json:"draft"`
+	URL        string `json:"url"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 var githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
@@ -240,8 +242,12 @@ func (g *GitClient) ListOpenPRs(ctx context.Context, repo string) ([]OpenPR, err
 		User      struct {
 			Login string `json:"login"`
 		} `json:"user"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 		Head struct {
 			SHA string `json:"sha"`
+			Ref string `json:"ref"`
 		} `json:"head"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
@@ -250,13 +256,15 @@ func (g *GitClient) ListOpenPRs(ctx context.Context, repo string) ([]OpenPR, err
 	out := make([]OpenPR, 0, len(raw))
 	for _, it := range raw {
 		out = append(out, OpenPR{
-			Number:    it.Number,
-			Title:     it.Title,
-			Author:    it.User.Login,
-			HeadSHA:   it.Head.SHA,
-			Draft:     it.Draft,
-			URL:       it.HTMLURL,
-			UpdatedAt: it.UpdatedAt,
+			Number:     it.Number,
+			Title:      it.Title,
+			Author:     it.User.Login,
+			BaseBranch: it.Base.Ref,
+			HeadBranch: it.Head.Ref,
+			HeadSHA:    it.Head.SHA,
+			Draft:      it.Draft,
+			URL:        it.HTMLURL,
+			UpdatedAt:  it.UpdatedAt,
 		})
 	}
 	return out, nil
@@ -282,21 +290,27 @@ func (g *GitClient) GetGitHubPRHead(ctx context.Context, repo string, number int
 		User      struct {
 			Login string `json:"login"`
 		} `json:"user"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 		Head struct {
 			SHA string `json:"sha"`
+			Ref string `json:"ref"`
 		} `json:"head"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return OpenPR{}, "", fmt.Errorf("decode github pr head: %w", err)
 	}
 	return OpenPR{
-		Number:    raw.Number,
-		Title:     raw.Title,
-		Author:    raw.User.Login,
-		HeadSHA:   raw.Head.SHA,
-		Draft:     raw.Draft,
-		URL:       raw.HTMLURL,
-		UpdatedAt: raw.UpdatedAt,
+		Number:     raw.Number,
+		Title:      raw.Title,
+		Author:     raw.User.Login,
+		BaseBranch: raw.Base.Ref,
+		HeadBranch: raw.Head.Ref,
+		HeadSHA:    raw.Head.SHA,
+		Draft:      raw.Draft,
+		URL:        raw.HTMLURL,
+		UpdatedAt:  raw.UpdatedAt,
 	}, raw.State, nil
 }
 

@@ -1,26 +1,39 @@
-# Personal AI Agent & Notification Hub (`harness-agent`)
+# FXZ harness — Personal AI Agent, VPS Brain & Notification Hub (`harness-agent`)
 
-Bộ tài liệu kỹ thuật đầy đủ phục vụ thiết kế, phát triển trên máy cá nhân (Windows 11) và triển khai vận hành 24/7 trên Home Server (`homeserver310306` — Acer Aspire 5733Z).
+Trợ lý AI cá nhân, đầu não điều khiển VPS & hệ sinh thái dự án gọn nhẹ bằng Go (`v0.4.2`): hỗ trợ **53 Discord Slash Commands** phân quyền theo **4 nhóm / 10 kênh**, **PR Watcher chỉ thông báo (0 tốn token review)**, **Adaptive Daily Self-Learning**, **Vault AES-256-GCM + Root PIN 6 số**, **Tailscale Link Portal**, **YouTube -> WaveLink**, **MemoStack**, **NodePilot**, **9Router Quota Watcher**, Jira Cloud & Lark Base.
+
+---
+
+## Quickstart cùng AI Agent (Dành cho người dùng mới clone repo)
+
+Bạn chỉ cần clone repository này về máy và bảo AI Coding Agent (**Antigravity, Claude Code, Codex, Cursor, Gemini CLI**) chạy câu lệnh:
+
+> *"Hãy đọc [docs/12-agent-quickstart-and-fork-guide.md](./docs/12-agent-quickstart-and-fork-guide.md) và hướng dẫn/triển khai FXZ harness lên VPS và Discord riêng của tôi."*
+
+> **[QUY TẮC FORK BẮT BUỘC KHI DÙNG LẠI]**
+> Repository này liên kết với `picoclaw` và `9router-go`. Khi thiết lập cho người dùng mới, AI Agent **PHẢI hỏi bạn muốn fork `sipeed/picoclaw` và `luqman-v1/9router-go` vào tài khoản hoặc Organization GitHub nào của chính bạn** (qua `gh repo fork`), **tuyệt đối không dùng chung `fork-persional/*` hay Guild/Server ID cá nhân của tác giả**.
+
+---
 
 ## Tổng quan nhanh & Hệ sinh thái Fork liên kết
 
 ```text
-f:\Build\Harness-agent\
-├── fxz-harness\   # Repo chính (TranDucAnh3103/fxz-harness)
-├── picoclaw\      # Fork cá nhân (fork-persional/picoclaw -> upstream sipeed/picoclaw)
-└── 9router-go\    # Fork cá nhân (fork-persional/9router-go -> upstream luqman-v1/9router-go)
+<WORKSPACE_ROOT>/
+├── fxz-harness/   # 6 Go binaries + deploy + scripts (TranDucAnh3103/fxz-harness hoặc fork riêng)
+├── picoclaw/      # Fork RIÊNG từ upstream sipeed/picoclaw (+ FXZ Discord slash/modal/policy patch)
+└── 9router-go/    # Fork RIÊNG từ upstream luqman-v1/9router-go (Go LLM API Router cổng 20128)
 ```
 
-| Thành phần | Repository | Vai trò |
+| Thành phần | Repository gốc / Upstream | Vai trò |
 | :--- | :--- | :--- |
-| **Main Harness & MCP** | [TranDucAnh3103/fxz-harness](https://github.com/TranDucAnh3103/fxz-harness) | `mcp-jira`, `mcp-lark`, `mcp-git-sys`, `webhook-bridge`, `systemd`, docs |
-| **Agent + Discord Bot** | [fork-persional/picoclaw](https://github.com/fork-persional/picoclaw) | Lõi Go ReAct Loop, Discord Gateway, Cron, MCP Client (`../picoclaw`) |
-| **LLM API Router (Go)** | [fork-persional/9router-go](https://github.com/fork-persional/9router-go) | Go proxy gateway (~42 MB RAM, `GOAMD64=v1`, xoay vòng API key & RTK, `../9router-go`, cổng `20128`) |
+| **Main Harness & MCP** | [TranDucAnh3103/fxz-harness](https://github.com/TranDucAnh3103/fxz-harness) | `webhook-bridge`, `mcp-jira`, `mcp-lark`, `mcp-git-sys`, `mcp-state`, `mcp-ecosystem`, `scripts/`, `deploy/`, docs |
+| **Agent + Discord Bot** | Fork từ `sipeed/picoclaw` *(tài liệu tham chiếu: `fork-persional/picoclaw`)* | Lõi Go ReAct Loop, Discord Gateway, 53 slash commands, popup modals, Cron, MCP Client (`../picoclaw`) |
+| **LLM API Router (Go)** | Fork từ `luqman-v1/9router-go` *(tài liệu tham chiếu: `fork-persional/9router-go`)* | Go proxy gateway (~42 MB RAM, `GOAMD64=v1`, xoay vòng API key & quota tracker, `../9router-go`, cổng `20128`) |
 
 * **Đặc tả kiến trúc gốc:** [Architecture Specification.md](./docs/Architecture%20Specification.md)
-* **Ngôn ngữ & Mô hình đóng gói:** Go (Golang) — 4 static binaries (`webhook-bridge`, `mcp-jira`, `mcp-lark`, `mcp-git-sys`) + `picoclaw` (`GOAMD64=v1 CGO_ENABLED=0`).
-* **Máy chủ đích:** `homeserver310306` (`100.123.94.61` qua Tailscale) — Intel Pentium P6200 (2C/2T, x86_64, **không hỗ trợ AVX** -> bắt buộc build với `GOAMD64=v1`), RAM 3.51 GiB, Swap 3.5 GiB, Ubuntu 24.04.5 LTS (`systemd`).
-* **Phân bổ cổng nội bộ:** `webhook-bridge` (`127.0.0.1:8090`), `picoclaw` (`127.0.0.1:18790`), `9router` (`127.0.0.1:20128`) — không xung đột WaveLink `8080`, MemoStack `8088`, NodePilot `17880`, MySQL `3306`.
+* **Ngôn ngữ & Mô hình đóng gói:** Go (Golang) — 6 static binaries (`webhook-bridge`, `mcp-jira`, `mcp-lark`, `mcp-git-sys`, `mcp-state`, `mcp-ecosystem`) + `picoclaw` + `9router` (`CGO_ENABLED=0`, hỗ trợ `GOAMD64=v1` cho CPU đời cũ không AVX).
+* **Bootstrap Discord 10 kênh tự động:** [scripts/setup-discord-channels.py](./scripts/setup-discord-channels.py) — tự tạo 4 category & 10 kênh cho Guild mới và sinh sẵn `discord-policy.json`.
+* **Phân bổ cổng mặc định:** `webhook-bridge` (`127.0.0.1:8090`), Tailscale Link Portal (`<TAILSCALE_IP>:8091`), `picoclaw` (`127.0.0.1:18790`), `9router` (`127.0.0.1:20128`).
 
 ---
 
@@ -40,6 +53,9 @@ f:\Build\Harness-agent\
 | 09 | [CI/CD, Testing & Rollback](./docs/09-cicd-and-release-pipeline.md) | GitHub Actions CI (`GOAMD64=v1`), CD qua Tailscale OAuth hoặc Pull-based script, Golden JSON tests & auto-rollback |
 | 10 | [Bảo mật, Giám sát & Runbook](./docs/10-security-observability-and-runbook.md) | Chống Prompt Injection, quản lý secrets, `/healthz` & `/metrics`, xử lý sự cố (mất điện, đổi URL tunnel, OOM, 9Router lỗi) |
 | 11 | [Kế hoạch CLI Tự động (`fxz.cmd`)](./docs/11-cli-automation-and-bootstrap-plan.md) | Bootstrap Wizard, bật/tắt & điền cấu hình tối đa 1–2 MCP cùng lúc, deploy hợp nhất vào `/opt/harness-agent/` |
+| 12 | [Hướng dẫn Agent Quickstart & Fork RIÊNG](./docs/12-agent-quickstart-and-fork-guide.md) | Playbook từng bước để người khác clone `fxz-harness`, fork `picoclaw` + `9router-go` vào tài khoản riêng và deploy lên VPS |
+| 13 | [Cài đặt VPS & Sổ tay Vận hành](./docs/13-vps-bootstrap-and-operations.md) | Kiểm tra CPU (`GOAMD64=v1`), `systemd` boot-first, bảo mật Tailscale Link Portal, backup/restore SQLite & rollback |
+| S1 | [setup-discord-channels.py](./scripts/setup-discord-channels.py) | Script Python stdlib tự tạo 4 nhóm / 10 kênh Discord cho bất kỳ Guild ID nào & xuất `discord-policy.json` |
 
 ---
 

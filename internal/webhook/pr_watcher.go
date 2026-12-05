@@ -145,48 +145,103 @@ func (s *Server) evaluateWatchedPR(ctx context.Context, repo string, pr gitsys.O
 	if !allowed {
 		_ = s.store.SetPRSeenSHA(ctx, repo, pr.Number, pr.HeadSHA)
 		if notifyCap && s.notifier != nil {
-			capMsg := fmt.Sprintf("**[FXZ harness] Giới hạn Review PR #%d — `%s`**\n- Đã đạt giới hạn `%d/%d` lượt review hôm nay (%s). Tạm bỏ qua commit mới tới hết ngày.\n- Link: %s",
+			capMsg := fmt.Sprintf("**[FXZ harness] Giới hạn Thông báo PR #%d — `%s`**\n- Đã đạt giới hạn `%d/%d` lượt thông báo hôm nay (%s). Tạm dừng gửi thông báo commit mới tới hết ngày.\n- Link: %s",
 				pr.Number, repo, limit, limit, todayICT, pr.URL)
 			s.sendOrOutbox(ctx, capMsg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
 		}
 		return
 	}
 
-	var metaSummary strings.Builder
-	fmt.Fprintf(&metaSummary, "Repo: %s | PR #%d (%s)\nTitle: %s\nAuthor: %s\nHeadSHA: %s\nURL: %s\n",
-		repo, pr.Number, eventKind, pr.Title, pr.Author, pr.HeadSHA, pr.URL)
-
-	diffText := ""
-	diff, err := s.gitClient.GetPRDiff(ctx, "github", repo, pr.Number, 12000)
-	if err != nil {
-		s.logger.Warn("pr watcher fetch diff failed", "repo", repo, "pr", pr.Number, "error", err)
-	} else {
-		fmt.Fprintf(&metaSummary, "Included files: %s\n", strings.Join(diff.FilesIncluded, ", "))
-		if len(diff.OmittedFiles) > 0 {
-			fmt.Fprintf(&metaSummary, "Omitted files: %s\n", strings.Join(diff.OmittedFiles, ", "))
-		}
-		diffText = diff.DiffText
-	}
-
-	summary := "(Không gọi được 9Router — hiển thị thông báo thô)"
-	if s.llmClient != nil {
-		aiText, err := s.llmClient.SummarizePR(ctx, metaSummary.String(), diffText)
+	headBranch := pr.HeadBranch
+	baseBranch := pr.BaseBranch
+	var changedFiles, additions, deletions int
+	if s.gitClient != nil {
+		meta, err := s.gitClient.GetPRMetadata(ctx, "github", repo, pr.Number)
 		if err != nil {
-			s.logger.Warn("pr watcher summarize failed", "repo", repo, "pr", pr.Number, "error", err)
+			s.logger.Warn("pr watcher fetch metadata failed", "repo", repo, "pr", pr.Number, "error", err)
 		} else {
-			summary = aiText
+			if headBranch == "" {
+				headBranch = meta.HeadBranch
+			}
+			if baseBranch == "" {
+				baseBranch = meta.BaseBranch
+			}
+			changedFiles = meta.ChangedFiles
+			additions = meta.Additions
+			deletions = meta.Deletions
 		}
 	}
 
-	shortSHA := pr.HeadSHA
-	if len(shortSHA) > 7 {
-		shortSHA = shortSHA[:7]
-	}
-	msg := fmt.Sprintf("**[FXZ harness] %s PR #%d — `%s`** (lượt `%d/%d` hôm nay)\n- **Tiêu đề:** %s (`%s`, commit `%s`)\n- **Link:** %s\n\n%s",
-		eventKind, pr.Number, repo, count, limit, pr.Title, pr.Author, shortSHA, pr.URL, summary)
+	msg := formatPRNotification(
+		eventKind, repo, pr.Number, pr.Title, pr.Author,
+		headBranch, baseBranch, pr.HeadSHA, pr.URL,
+		changedFiles, additions, deletions, count, limit,
+	)
 
 	s.sendOrOutbox(ctx, msg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
 	_ = s.store.SetPRSeenSHA(ctx, repo, pr.Number, pr.HeadSHA)
+}
+
+func formatPRNotification(
+	eventKind, repo string, prNum int,
+	title, author, headBranch, baseBranch, headSHA, url string,
+	changedFiles, additions, deletions, dailyCount, dailyLimit int,
+) string {
+	var b strings.Builder
+	if dailyLimit > 0 {
+		fmt.Fprintf(&b, "**[FXZ harness] %s PR #%d — `%s`** (lượt `%d/%d` hôm nay)\n",
+			eventKind, prNum, repo, dailyCount, dailyLimit)
+	} else {
+		fmt.Fprintf(&b, "**[FXZ harness] %s PR #%d — `%s`**\n",
+			eventKind, prNum, repo)
+	}
+	fmt.Fprintf(&b, "- **Tiêu đề:** %s\n", strings.TrimSpace(title))
+	if strings.TrimSpace(author) != "" {
+		fmt.Fprintf(&b, "- **Tác giả:** `%s`\n", strings.TrimSpace(author))
+	}
+	if headBranch != "" || baseBranch != "" {
+		switch {
+		case headBranch != "" && baseBranch != "":
+			fmt.Fprintf(&b, "- **Nhánh:** `%s -> %s`\n", headBranch, baseBranch)
+		case headBranch != "":
+			fmt.Fprintf(&b, "- **Nhánh nguồn:** `%s`\n", headBranch)
+		default:
+			fmt.Fprintf(&b, "- **Nhánh đích:** `%s`\n", baseBranch)
+		}
+	}
+	if shortSHA := strings.TrimSpace(headSHA); shortSHA != "" {
+		if len(shortSHA) > 7 {
+			shortSHA = shortSHA[:7]
+		}
+		fmt.Fprintf(&b, "- **Commit:** `%s`\n", shortSHA)
+	}
+	if changedFiles > 0 || additions > 0 || deletions > 0 {
+		fmt.Fprintf(&b, "- **Thay đổi:** `%d tệp (+%d / -%d)`\n", changedFiles, additions, deletions)
+	}
+	if strings.TrimSpace(url) != "" {
+		fmt.Fprintf(&b, "- **Link:** %s", strings.TrimSpace(url))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func mapPRActionLabel(action string) string {
+	a := strings.ToLower(strings.TrimSpace(action))
+	switch {
+	case strings.HasSuffix(a, ".opened"), strings.HasSuffix(a, ".open"):
+		return "PR mới"
+	case strings.HasSuffix(a, ".synchronize"), strings.HasSuffix(a, ".update"):
+		return "Commit mới"
+	case strings.HasSuffix(a, ".reopened"), strings.HasSuffix(a, ".reopen"):
+		return "PR mở lại"
+	case strings.HasSuffix(a, ".ready_for_review"):
+		return "Sẵn sàng kiểm tra"
+	case strings.HasSuffix(a, ".review_requested"):
+		return "Cập nhật PR"
+	case a == "":
+		return "Cập nhật"
+	default:
+		return action
+	}
 }
 
 func (s *Server) sendOrOutbox(ctx context.Context, msg, sourceRef string) {
