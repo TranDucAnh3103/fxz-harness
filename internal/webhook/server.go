@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -229,36 +228,32 @@ func (s *Server) processJob(ctx context.Context, workerID int, ev PREvent) {
 
 	_ = s.store.UpdateWebhookStatus(jobCtx, ev.Provider, ev.DeliveryID, "processing", "")
 
-	var metaSummary strings.Builder
-	fmt.Fprintf(&metaSummary, "Repo: %s | PR #%d (%s)\nTitle: %s\nAuthor: %s\nURL: %s\n",
-		ev.Repo, ev.PRNumber, ev.Action, ev.Title, ev.Author, ev.URL)
-
-	diffText := ""
+	headBranch := ev.HeadBranch
+	baseBranch := ev.BaseBranch
+	var changedFiles, additions, deletions int
 	if s.gitClient != nil {
-		diff, err := s.gitClient.GetPRDiff(jobCtx, ev.Provider, ev.Repo, ev.PRNumber, 12000)
+		meta, err := s.gitClient.GetPRMetadata(jobCtx, ev.Provider, ev.Repo, ev.PRNumber)
 		if err != nil {
-			s.logger.Warn("fetch pr diff failed, falling back to metadata only", "worker", workerID, "error", err)
+			s.logger.Warn("fetch pr metadata failed, sending webhook payload fields only", "worker", workerID, "error", err)
 		} else {
-			fmt.Fprintf(&metaSummary, "Included files: %s\n", strings.Join(diff.FilesIncluded, ", "))
-			if len(diff.OmittedFiles) > 0 {
-				fmt.Fprintf(&metaSummary, "Omitted files: %s\n", strings.Join(diff.OmittedFiles, ", "))
+			if headBranch == "" {
+				headBranch = meta.HeadBranch
 			}
-			diffText = diff.DiffText
+			if baseBranch == "" {
+				baseBranch = meta.BaseBranch
+			}
+			changedFiles = meta.ChangedFiles
+			additions = meta.Additions
+			deletions = meta.Deletions
 		}
 	}
 
-	summary := "*(Không kết nối được 9Router — hiển thị thông báo thô)*"
-	if s.llmClient != nil {
-		aiText, err := s.llmClient.SummarizePR(jobCtx, metaSummary.String(), diffText)
-		if err != nil {
-			s.logger.Warn("9router summarize failed, sending raw alert", "worker", workerID, "error", err)
-		} else {
-			summary = aiText
-		}
-	}
-
-	msg := fmt.Sprintf("**[FXZ harness] PR #%d — `%s`**\n- **Tiêu đề:** %s (`%s` | `%s`)\n- **Link:** %s\n\n%s",
-		ev.PRNumber, ev.Repo, ev.Title, ev.Author, ev.Action, ev.URL, summary)
+	eventKind := mapPRActionLabel(ev.Action)
+	msg := formatPRNotification(
+		eventKind, ev.Repo, ev.PRNumber, ev.Title, ev.Author,
+		headBranch, baseBranch, ev.HeadSHA, ev.URL,
+		changedFiles, additions, deletions, 0, 0,
+	)
 
 	if s.notifier != nil {
 		if err := s.notifier.SendAlert(jobCtx, msg); err != nil {

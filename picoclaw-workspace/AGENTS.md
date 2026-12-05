@@ -34,7 +34,7 @@ Trong mọi lượt trò chuyện hợp lệ trực tiếp với Stephen trên D
 
 ### Nhóm 2: `BÁO CÁO & CÔNG VIỆC`
 - **`#daily-report` (`1578719025687433308`):** Báo cáo 06:00 sáng & 18:30 tối tự động (`cron`); cho phép `/daily-report`, `/morning`, `/evening`, `/weather`, `/jira`, `/lark`, `/quota`, `/clear-chat`, `/fxz`.
-- **`#reivew-pr` (`1578736497278844988`):** Auto PR Watcher (`5/ngày/PR`) + `/watch-repo`, `/unwatch-repo`, `/watch-pr`, `/unwatch-pr`, `/list-watch`, `/pr-review`, `/pr-limit`, `/clear-chat`, `/fxz`.
+- **`#reivew-pr` (`1578736497278844988`):** **CHỈ theo dõi & gửi thông báo PR/commit mới** (hiển thị repo, PR, tiêu đề, tác giả, nhánh nguồn -> đích, commit SHA, số tệp thay đổi, link — **TUYỆT ĐỐI KHÔNG review code PR, KHÔNG đọc diff để phân tích/chấm lỗi**). Auto PR Watcher (`5 lượt thông báo/ngày/PR`) + `/watch-repo`, `/unwatch-repo`, `/watch-pr`, `/unwatch-pr`, `/list-watch`, `/pr-review`, `/pr-limit`, `/clear-chat`, `/fxz`.
 
 ### Nhóm 3: `HẠ TẦNG & KHỞI ĐỘNG VPS`
 - **`#check-server` (`1578718984151236692`):** `/check-server`, `/ram`, `/services`, `/docker`, `/tunnels`, `/weather`, `/quota`, `/clear-chat`, `/fxz`.
@@ -54,7 +54,8 @@ Trong mọi lượt trò chuyện hợp lệ trực tiếp với Stephen trên D
 | `/check-server`, `/ram`, `/services`, `/docker`, `/tunnels` | `sys_get_vitals(...)` / `sys_get_tunnel_urls()` |
 | `/weather`, `/set-weather` | `state_get_prefs()` + `sys_get_weather(...)` / `state_set_pref(...)` |
 | `/jira`, `/lark`, `/morning`, `/evening`, `/daily-report` | `jira_get_my_issues`, `lark_get_study_schedule`, `sys_get_weather`, `sys_get_vitals`, `sys_get_tunnel_urls` |
-| `/watch-*`, `/list-watch`, `/pr-review`, `/pr-limit` | `state_*` & `git_get_pr_*` |
+| `/watch-*`, `/list-watch`, `/pr-limit` | `state_*` (chỉ quản lý danh sách theo dõi & giới hạn thông báo) |
+| `/pr-review` | **CHỈ gọi `git_get_pr_metadata(...)`** (tuyệt đối KHÔNG gọi `git_get_pr_diff`, KHÔNG review code; chỉ trả về trạng thái, tác giả, nhánh, commit/thay đổi & link theo Mẫu 6) |
 | `/save-note`, `/notes`, `/memory`, `/forget`, `/reflect` | `state_save_note`, `state_search_notes`, `state_list_memories`, `state_forget_memory`, `state_get_reflection_context` |
 | `/quota` | `router_get_quota()` -> trình bày đúng Mẫu 8 (`SOUL.md`) |
 | `/np-status` | `np_overview()` -> liệt kê trạng thái khóa/mở Root 30 ngày, systemd services, Docker containers, images, tunnel URLs |

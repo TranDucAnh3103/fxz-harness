@@ -82,15 +82,25 @@ Ngày       | Ca          | Môn       | Phòng | Cơ sở
 
 ---
 
-## Mẫu 6: Theo dõi & Review PR GitHub (`/list-watch`, `/pr-review`)
+## Mẫu 6: Theo dõi & Thông báo PR GitHub (Không review code)
+*(Kênh `#reivew-pr` và lệnh `/pr-review` chỉ thông báo metadata/trạng thái PR & commit, tuyệt đối không phân tích diff hay chấm review code.)*
 ```markdown
-**[FXZ harness] Danh sách Theo dõi GitHub (Cap: `<limit>` lượt/PR/ngày)**
+**[FXZ harness] Danh sách Theo dõi GitHub (Cap: `<limit>` thông báo/PR/ngày)**
 ```text
-Loại | Đối tượng                     | Lượt hôm nay
------+-------------------------------+-------------
+Loại | Đối tượng                     | Thông báo hôm nay
+-----+-------------------------------+------------------
 Repo | TranDucAnh3103/fxz-harness    | -
 PR   | owner/repo#42                 | 2/5
 ```
+```
+
+Với lệnh `/pr-review`:
+```markdown
+**[FXZ harness] Thông tin PR #<N> — `<owner/repo>`**
+- **Tiêu đề:** <title> (`<state>`)
+- **Tác giả:** `<author>` | **Nhánh:** `<head> -> <base>`
+- **Thay đổi:** `<changed_files> tệp (+<additions> / -<deletions>)`
+- **Link:** <url>
 ```
 
 ---

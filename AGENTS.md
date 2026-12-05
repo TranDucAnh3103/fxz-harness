@@ -1,27 +1,36 @@
 # AGENTS.md — Harness Agent Project Rules (Single Source of Truth)
 
-This file is the canonical instruction set for all AI coding agents (Antigravity, Gemini CLI, Claude Code, Codex, Cursor) working in `f:\Build\Harness-agent\fxz-harness`.
+This file is the canonical instruction set for all AI coding agents (Antigravity, Gemini CLI, Claude Code, Codex, Cursor) working in `fxz-harness`.
 
-## 1. Project Mission & Multi-Repo Workspace (`f:\Build\Harness-agent`)
+## 0. Onboarding a New User / Deploying to a Fresh VPS (READ FIRST)
+
+If a user clones `fxz-harness` and asks you to set it up for **their own server / Discord / accounts**, you **MUST**:
+1. Read [`docs/12-agent-quickstart-and-fork-guide.md`](./docs/12-agent-quickstart-and-fork-guide.md) and [`docs/13-vps-bootstrap-and-operations.md`](./docs/13-vps-bootstrap-and-operations.md) first.
+2. **Enforce the Mandatory Fork Rule:** Ask the user where they want to fork **`sipeed/picoclaw`** and **`luqman-v1/9router-go`** (their own GitHub username or organization via `gh repo fork`), and apply/merge the FXZ Discord slash/modal/policy patch onto **their own fork**. **NEVER** point a new user to `fork-persional/*` or `TranDucAnh3103`'s personal server/IDs/IPs!
+3. Run [`scripts/setup-discord-channels.py`](./scripts/setup-discord-channels.py) with the user's `--guild-id` and `DISCORD_BOT_TOKEN` to dynamically provision the 4 Discord categories and 10 channels and generate their own `discord-policy.json`.
+
+## 1. Project Mission & Multi-Repo Workspace (`fxz-harness`)
 
 ```text
-f:\Build\Harness-agent\
-├── fxz-harness\   # Main repo (TranDucAnh3103/fxz-harness): 3 MCP Go servers + webhook-bridge + deploy + docs
-├── picoclaw\      # Fork (fork-persional/picoclaw -> upstream sipeed/picoclaw): Go Agent + Discord Bot + ReAct
-└── 9router-go\    # Fork (fork-persional/9router-go -> upstream luqman-v1/9router-go): Go LLM Router (:20128, no-AVX)
+<WORKSPACE_ROOT>/
+├── fxz-harness/   # Main repo: 5 MCP Go servers + webhook-bridge + deploy + scripts + docs
+├── picoclaw/      # User's own fork of sipeed/picoclaw (+ FXZ Discord slash/modal/policy patch)
+└── 9router-go/    # User's own fork of luqman-v1/9router-go (Go LLM Router on :20128)
 ```
 
-Build **Personal AI Agent & Notification Hub (`harness-agent`)** running 24/7 on a resource-constrained Linux homeserver (`homeserver310306` — Acer Aspire 5733Z).
+Build **Personal AI Agent & Notification Hub (`harness-agent`)** running 24/7 on a resource-constrained Linux homeserver/VPS.
 
-* **Core Agent + Discord Bot + ReAct + Cron = `fork-persional/picoclaw` (`../picoclaw`):**
-  * Built from source with `GOAMD64=v1 CGO_ENABLED=0` via `task build:picoclaw` or `deploy/scripts/build-picoclaw.sh`.
-  * Handles Discord Gateway WebSocket (`channels.discord` + `allow_from`), ReAct tool-calling loop (`pkg/agent`), Cron jobs, and LLM routing to local **9Router** (`http://127.0.0.1:20128/v1`).
-  * Configured via `configs/picoclaw/config.example.json` and `picoclaw-workspace/` (`AGENTS.md`, `HEARTBEAT.md`).
-* **Custom Go Monorepo (`TranDucAnh3103/fxz-harness` -> 4 static binaries):**
-  1. `cmd/webhook-bridge` -> `webhook-bridge` (HTTP receiver on `127.0.0.1:8090` for GitHub/GitLab PR webhooks, HMAC/Token verify, SQLite dedup, 9Router summary, Discord push, `/healthz`, `/metrics`).
+* **Core Agent + Discord Bot + ReAct + Cron = User's `picoclaw` fork (`../picoclaw`):**
+  * Built from source with `CGO_ENABLED=0` (and `GOAMD64=v1` for legacy no-AVX CPUs like Pentium P6200) via `deploy/scripts/build-picoclaw.sh` (`PICOCLAW_REPO` set to user's fork).
+  * Handles Discord Gateway WebSocket (`channels.discord` + `allow_from`, 53 guild slash commands, popup secret modals, `FXZ_DISCORD_POLICY_FILE`), ReAct tool-calling loop (`pkg/agent`), Cron jobs, and LLM routing to local **9Router** (`http://127.0.0.1:20128/v1`).
+  * Configured via `configs/picoclaw/config.example.json`, `configs/picoclaw/discord-policy.example.json`, and `picoclaw-workspace/` (`IDENTITY.md`, `SOUL.md`, `AGENTS.md`, `HEARTBEAT.md`).
+* **Custom Go Monorepo (`fxz-harness` -> 6 static binaries):**
+  1. `cmd/webhook-bridge` -> `webhook-bridge` (HTTP receiver on `127.0.0.1:8090`, Tailscale Link Portal on `:8091`, GitHub/GitLab PR **notification-only watcher** with ZERO LLM review calls, YouTube playlist watcher, 9Router quota watcher, BootReporter, Vault API, `/healthz`, `/metrics`).
   2. `cmd/mcp-jira` -> `mcp-jira` (stdio MCP server with Jira pre-filtering).
-  3. `cmd/mcp-lark` -> `mcp-lark` (stdio MCP server for Lark Calendar/Tasks with token cache & pre-filtering).
-  4. `cmd/mcp-git-sys` -> `mcp-git-sys` (stdio MCP server for Git PR diff filtering + `homeserver310306` vitals & tunnel logs).
+  3. `cmd/mcp-lark` -> `mcp-lark` (stdio MCP server for Lark Calendar/Tasks/Wiki->Bitable resolver with token cache & pre-filtering).
+  4. `cmd/mcp-git-sys` -> `mcp-git-sys` (stdio MCP server for Git PR metadata/diff filtering, Open-Meteo weather, & server vitals/tunnel logs).
+  5. `cmd/mcp-state` -> `mcp-state` (stdio MCP server for Pure-Go SQLite persistent notes, adaptive learning `MEMORY.md` sync, & PR watchlist).
+  6. `cmd/mcp-ecosystem` -> `mcp-ecosystem` (stdio MCP server for AES-256-GCM encrypted vault + 6-digit Root PIN, NodePilot VPS recovery, WaveLink, YouTube OAuth 2.0, MemoStack & Tailscale link portal, 9Router quota).
 
 ## 2. Non-Negotiable Hardware & Architecture Constraints
 

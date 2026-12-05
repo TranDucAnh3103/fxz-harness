@@ -6,15 +6,19 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/llm"
+	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
@@ -33,11 +37,23 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 	defer func() { _ = st.Close() }()
 
 	var discordSent atomic.Int32
+	var llmCalls atomic.Int32
+	var mu sync.Mutex
+	var discordPayloads []string
 	mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/chat/completions":
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"- Tóm tắt PR test"}}]}`))
+			llmCalls.Add(1)
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"should not be called"}}]}`))
 		case "/discord-hook":
+			body, _ := io.ReadAll(r.Body)
+			var msg struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(body, &msg)
+			mu.Lock()
+			discordPayloads = append(discordPayloads, msg.Content)
+			mu.Unlock()
 			discordSent.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -64,7 +80,8 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 			"title": "Add MCP pre-filter",
 			"html_url": "https://github.com/tranducanh3103/harness-agent/pull/42",
 			"user": {"login": "stephen"},
-			"head": {"sha": "abc1234"}
+			"base": {"ref": "main"},
+			"head": {"sha": "abc1234", "ref": "feat/mcp-filter"}
 		},
 		"repository": {"full_name": "tranducanh3103/harness-agent"}
 	}`)
@@ -111,6 +128,24 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 	}
 	if discordSent.Load() != 1 {
 		t.Fatalf("expected 1 discord alert sent, got %d", discordSent.Load())
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls in notification-only mode, got %d", llmCalls.Load())
+	}
+	mu.Lock()
+	gotPayload := strings.Join(discordPayloads, "\n")
+	mu.Unlock()
+	for _, want := range []string{
+		"PR mới PR #42",
+		"tranducanh3103/harness-agent",
+		"stephen",
+		"feat/mcp-filter -> main",
+		"abc1234",
+		"https://github.com/tranducanh3103/harness-agent/pull/42",
+	} {
+		if !strings.Contains(gotPayload, want) {
+			t.Fatalf("expected notification payload to contain %q, got: %s", want, gotPayload)
+		}
 	}
 }
 
@@ -193,5 +228,85 @@ func TestWebhookOutboxRetryOnDiscordFailure(t *testing.T) {
 	dueAfter, err := st.ClaimDueOutbox(ctx, 5)
 	if err != nil || len(dueAfter) != 0 {
 		t.Fatalf("expected 0 pending outbox items after flush, got %d err=%v", len(dueAfter), err)
+	}
+}
+
+func TestEvaluateWatchedPRNotificationOnlyNoLLM(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "wh-watch.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var llmCalls atomic.Int32
+	var mu sync.Mutex
+	var discordPayloads []string
+
+	mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			llmCalls.Add(1)
+			http.Error(w, "LLM must not be called for PR notifications", http.StatusInternalServerError)
+		case "/discord-hook":
+			body, _ := io.ReadAll(r.Body)
+			var msg struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(body, &msg)
+			mu.Lock()
+			discordPayloads = append(discordPayloads, msg.Content)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockBackend.Close()
+
+	srv := NewServer(Config{
+		Store:     st,
+		LLMClient: llm.NewClient(mockBackend.URL+"/v1", "k", "gpt-4o-mini", mockBackend.Client()),
+		Notifier:  NewDiscordNotifier(mockBackend.URL+"/discord-hook", "", "", mockBackend.Client()),
+	})
+
+	todayICT := "2026-12-05"
+	limit := 2
+	pr1 := gitsys.OpenPR{
+		Number:     7,
+		Title:      "Add adaptive memory sync",
+		Author:     "TranDucAnh3103",
+		BaseBranch: "main",
+		HeadBranch: "feat/adaptive-memory",
+		HeadSHA:    "1111111abcdef",
+		URL:        "https://github.com/TranDucAnh3103/fxz-harness/pull/7",
+	}
+	srv.evaluateWatchedPR(ctx, "TranDucAnh3103/fxz-harness", pr1, todayICT, limit)
+
+	pr2 := pr1
+	pr2.HeadSHA = "2222222abcdef"
+	srv.evaluateWatchedPR(ctx, "TranDucAnh3103/fxz-harness", pr2, todayICT, limit)
+
+	pr3 := pr1
+	pr3.HeadSHA = "3333333abcdef"
+	srv.evaluateWatchedPR(ctx, "TranDucAnh3103/fxz-harness", pr3, todayICT, limit)
+
+	if llmCalls.Load() != 0 {
+		t.Fatalf("expected 0 LLM calls during PR watcher notifications, got %d", llmCalls.Load())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(discordPayloads) != 3 {
+		t.Fatalf("expected 3 discord notifications (new PR, new commit, cap reached), got %d", len(discordPayloads))
+	}
+	if !strings.Contains(discordPayloads[0], "PR mới PR #7") || !strings.Contains(discordPayloads[0], "feat/adaptive-memory -> main") {
+		t.Fatalf("unexpected 1st notification payload: %s", discordPayloads[0])
+	}
+	if !strings.Contains(discordPayloads[1], "Commit mới PR #7") || !strings.Contains(discordPayloads[1], "2222222") {
+		t.Fatalf("unexpected 2nd notification payload: %s", discordPayloads[1])
+	}
+	if !strings.Contains(discordPayloads[2], "Giới hạn Thông báo PR #7") {
+		t.Fatalf("unexpected 3rd cap notification payload: %s", discordPayloads[2])
 	}
 }
