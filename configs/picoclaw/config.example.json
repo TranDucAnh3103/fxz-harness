@@ -108,7 +108,8 @@
           "command": "/opt/harness-agent/current/bin/mcp-state",
           "args": [],
           "env": {
-            "SQLITE_PATH": "/opt/harness-agent/data/webhook-bridge.db"
+            "SQLITE_PATH": "/opt/harness-agent/data/webhook-bridge.db",
+            "FXZ_MEMORY_DIR": "/opt/harness-agent/data/picoclaw-workspace/memory"
           }
         }
       }
