@@ -1,6 +1,9 @@
 package gitsys
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,5 +53,93 @@ func TestReadTunnelURLs(t *testing.T) {
 	}
 	if rep.Errors["missing"] == "" {
 		t.Fatalf("expected error entry for missing log file")
+	}
+}
+
+func TestReadTunnelURLsLargeFileTail(t *testing.T) {
+	dir := t.TempDir()
+	bigLog := filepath.Join(dir, "big-tunnel.log")
+	padding := strings.Repeat("2026-11-01 INF |  https://stale-old-url.trycloudflare.com\n", 2000) // > 100 KiB
+	content := padding + "2026-12-05 INF |  https://latest-tail-url.trycloudflare.com\n"
+	if err := os.WriteFile(bigLog, []byte(content), 0o600); err != nil {
+		t.Fatalf("write large log: %v", err)
+	}
+
+	rep := ReadTunnelURLs(map[string]string{"big": bigLog})
+	if rep.Tunnels["big"] != "https://latest-tail-url.trycloudflare.com" {
+		t.Fatalf("expected latest tail URL, got %+v (errors=%+v)", rep.Tunnels, rep.Errors)
+	}
+}
+
+func TestGitClientRejectsTraversalRepo(t *testing.T) {
+	c := NewGitClient("", "", nil)
+	badRepos := []string{"", "../other/repo", "owner/repo/extra", "owner/repo?foo=bar", "owner/repo#frag"}
+	for _, repo := range badRepos {
+		if _, err := c.GetPRMetadata(context.Background(), "github", repo, 1); err == nil {
+			t.Fatalf("expected error for invalid github repo %q", repo)
+		}
+		if _, err := c.GetPRDiff(context.Background(), "github", repo, 1, 1000); err == nil {
+			t.Fatalf("expected error for invalid github diff repo %q", repo)
+		}
+	}
+}
+
+func TestWeatherClientDefaultPresets(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"current": {"temperature_2m": 31.5, "weather_code": 2, "wind_speed_10m": 12.0},
+			"daily": {
+				"time": ["2026-12-05", "2026-12-06"],
+				"weather_code": [80, 1],
+				"temperature_2m_max": [33.0, 34.0],
+				"temperature_2m_min": [25.0, 24.5],
+				"precipitation_probability_max": [60, 20],
+				"precipitation_sum": [3.2, 0.0],
+				"uv_index_max": [7.5, 8.0]
+			}
+		}`))
+	}))
+	defer ts.Close()
+
+	wc := NewWeatherClient(ts.Client())
+	wc.forecastBaseURL = ts.URL
+	rep, err := wc.FetchWeather(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("FetchWeather error: %v", err)
+	}
+	if len(rep.Locations) != 2 {
+		t.Fatalf("expected 2 default HCMC locations, got %d", len(rep.Locations))
+	}
+	if rep.Locations[0].Location != "Thủ Đức, TP.HCM" || rep.Locations[1].Location != "Quận 1, TP.HCM" {
+		t.Fatalf("unexpected location labels: %+v", rep.Locations)
+	}
+	if rep.Locations[0].RainChancePct != 60 || rep.Locations[0].TodayCondition != "Mưa rào rải rác" {
+		t.Fatalf("unexpected forecast data: %+v", rep.Locations[0])
+	}
+}
+
+func TestGitClientListOpenPRsAndHead(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/TranDucAnh3103/fxz-harness/pulls":
+			_, _ = w.Write([]byte(`[{"number":5,"title":"Add watcher","draft":false,"html_url":"https://github.com/TranDucAnh3103/fxz-harness/pull/5","updated_at":"2026-12-05T10:00:00Z","user":{"login":"TranDucAnh3103"},"head":{"sha":"abc999"}}]`))
+		case "/repos/TranDucAnh3103/fxz-harness/pulls/5":
+			_, _ = w.Write([]byte(`{"number":5,"state":"open","title":"Add watcher","draft":false,"html_url":"https://github.com/TranDucAnh3103/fxz-harness/pull/5","updated_at":"2026-12-05T10:00:00Z","user":{"login":"TranDucAnh3103"},"head":{"sha":"abc999"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	gc := NewGitClient("tok_test", "", ts.Client())
+	gc.githubBaseURL = ts.URL
+
+	prs, err := gc.ListOpenPRs(context.Background(), "TranDucAnh3103/fxz-harness")
+	if err != nil || len(prs) != 1 || prs[0].HeadSHA != "abc999" {
+		t.Fatalf("unexpected ListOpenPRs: prs=%+v err=%v", prs, err)
+	}
+	pr, state, err := gc.GetGitHubPRHead(context.Background(), "TranDucAnh3103/fxz-harness", 5)
+	if err != nil || state != "open" || pr.Number != 5 {
+		t.Fatalf("unexpected GetGitHubPRHead: pr=%+v state=%s err=%v", pr, state, err)
 	}
 }

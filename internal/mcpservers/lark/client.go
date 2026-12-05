@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
@@ -34,13 +35,18 @@ type CompactTask struct {
 	IsCompleted bool   `json:"is_completed"`
 }
 
-// Client interacts with Lark Open API Calendar and Task v2 endpoints.
+// Client interacts with Lark Open API Calendar, Task v2, Wiki, and Bitable endpoints.
 type Client struct {
-	baseURL    string
-	calendarID string
-	tokens     *TokenManager
-	httpClient *http.Client
-	loc        *time.Location
+	baseURL        string
+	calendarID     string
+	wikiToken      string
+	defaultTableID string
+	tokens         *TokenManager
+	httpClient     *http.Client
+	loc            *time.Location
+
+	appTokMu    sync.Mutex
+	appTokCache map[string]string
 }
 
 // NewClient creates a Lark Open API client defaulting to Asia/Ho_Chi_Minh timezone.
@@ -59,12 +65,19 @@ func NewClient(baseURL, calendarID string, tokens *TokenManager, httpClient *htt
 		loc = time.FixedZone("ICT", 7*3600)
 	}
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		calendarID: calendarID,
-		tokens:     tokens,
-		httpClient: httpClient,
-		loc:        loc,
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		calendarID:  calendarID,
+		tokens:      tokens,
+		httpClient:  httpClient,
+		loc:         loc,
+		appTokCache: make(map[string]string),
 	}
+}
+
+// ConfigureBitable sets the default Lark Wiki node token and Bitable table ID for dynamic schedule queries.
+func (c *Client) ConfigureBitable(wikiToken, defaultTableID string) {
+	c.wikiToken = strings.TrimSpace(wikiToken)
+	c.defaultTableID = strings.TrimSpace(defaultTableID)
 }
 
 // GetSchedule queries calendar events between startDate and endDate (YYYY-MM-DD).

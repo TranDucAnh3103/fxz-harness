@@ -13,6 +13,7 @@ tasks:
       - go build -o {{.BIN_DIR}}/mcp-jira.exe ./cmd/mcp-jira
       - go build -o {{.BIN_DIR}}/mcp-lark.exe ./cmd/mcp-lark
       - go build -o {{.BIN_DIR}}/mcp-git-sys.exe ./cmd/mcp-git-sys
+      - go build -o {{.BIN_DIR}}/mcp-state.exe ./cmd/mcp-state
 
   build:linux-p6200:
     desc: Cross-compile static binaries for Intel Pentium P6200 (GOAMD64=v1)
@@ -26,6 +27,7 @@ tasks:
       - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-jira ./cmd/mcp-jira
       - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-lark ./cmd/mcp-lark
       - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-git-sys ./cmd/mcp-git-sys
+      - go build -trimpath -ldflags="{{.LDFLAGS}}" -o {{.DIST_DIR}}/mcp-state ./cmd/mcp-state
 
   build:picoclaw:
     desc: Cross-compile sibling ../picoclaw (fork-persional/picoclaw) for Pentium P6200

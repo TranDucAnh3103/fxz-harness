@@ -39,6 +39,7 @@ f:\Build\Harness-agent\
 | 08 | [Triển khai Homeserver & Mạng](./docs/08-homeserver-deployment-and-networking.md) | Ma trận cổng cập nhật, bố cục `/opt/harness-agent`, `systemd` unit & cgroup limits, Cloudflare Named Tunnel vs Quick Tunnel |
 | 09 | [CI/CD, Testing & Rollback](./docs/09-cicd-and-release-pipeline.md) | GitHub Actions CI (`GOAMD64=v1`), CD qua Tailscale OAuth hoặc Pull-based script, Golden JSON tests & auto-rollback |
 | 10 | [Bảo mật, Giám sát & Runbook](./docs/10-security-observability-and-runbook.md) | Chống Prompt Injection, quản lý secrets, `/healthz` & `/metrics`, xử lý sự cố (mất điện, đổi URL tunnel, OOM, 9Router lỗi) |
+| 11 | [Kế hoạch CLI Tự động (`fxz.cmd`)](./docs/11-cli-automation-and-bootstrap-plan.md) | Bootstrap Wizard, bật/tắt & điền cấu hình tối đa 1–2 MCP cùng lúc, deploy hợp nhất vào `/opt/harness-agent/` |
 
 ---
 

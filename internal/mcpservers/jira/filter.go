@@ -43,6 +43,7 @@ type CompactIssueDetail struct {
 
 type rawSearchResponse struct {
 	Total  int        `json:"total"`
+	IsLast bool       `json:"isLast"`
 	Issues []rawIssue `json:"issues"`
 }
 

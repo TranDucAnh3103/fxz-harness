@@ -74,7 +74,11 @@ func (c *Client) SearchJQL(ctx context.Context, jql string, limit int) (SearchRe
 	for _, iss := range raw.Issues {
 		issues = append(issues, toCompactIssue(c.baseURL, iss))
 	}
-	return SearchResult{Total: raw.Total, Issues: issues}, nil
+	total := raw.Total
+	if total == 0 && len(issues) > 0 {
+		total = len(issues)
+	}
+	return SearchResult{Total: total, Issues: issues}, nil
 }
 
 // GetIssueDetail fetches a single Jira issue with description and recent comments.

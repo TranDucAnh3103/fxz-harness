@@ -1,5 +1,5 @@
 [Unit]
-Description=9Router-Go AI Gateway (fork-persional/9router-go)
+Description=9Router-Go AI Gateway (luqman-v1/9router-go noavx)
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
@@ -7,12 +7,13 @@ Wants=network-online.target
 Type=simple
 User=stephen
 Group=stephen
-WorkingDirectory=/var/lib/9router
+WorkingDirectory=/opt/harness-agent/data/9router
 
-EnvironmentFile=/etc/9router/secrets.env
+EnvironmentFile=/opt/harness-agent/config/9router.env
 Environment="TZ=Asia/Ho_Chi_Minh"
-Environment="DATA_DIR=/var/lib/9router"
+Environment="HOST=127.0.0.1"
 Environment="PORT=20128"
+Environment="DATA_DIR=/opt/harness-agent/data/9router"
 Environment="GOMEMLIMIT=60MiB"
 Environment="GOGC=50"
 
@@ -20,18 +21,17 @@ ExecStart=/opt/harness-agent/current/bin/9router-go serve
 
 Restart=always
 RestartSec=5s
-TimeoutStopSec=10s
+TimeoutStopSec=15s
 
-# Bảo vệ RAM homeserver310306 (~42 MiB baseline)
 MemoryHigh=70M
-MemoryMax=100M
+MemoryMax=110M
 CPUQuota=80%
 TasksMax=64
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/9router
+ReadWritePaths=/opt/harness-agent/data
 
 StandardOutput=journal
 StandardError=journal

@@ -4,23 +4,32 @@ Tài liệu này quy định giao thức giao tiếp, quản lý vòng đời ti
 
 ---
 
-## 1. Giao thức & Quản lý vòng đời tiến trình con (`internal/mcpclient`)
+## 1. Chính sách bật/tắt, giới hạn 1–2 MCP & Giao thức `stdio`
 
-### 1.1. Giao tiếp JSON-RPC 2.0 qua `stdio`
-* `harness-agent` (MCP Host/Client) spawn 3 binary con bằng `exec.CommandContext` với `StdinPipe`, `StdoutPipe` và `StderrPipe`.
+### 1.1. Chính sách tiết kiệm RAM: Tắt mặc định & Tối đa 1–2 MCP chạy cùng lúc
+Trên phần cứng `homeserver310306` (3.51 GiB RAM tổng), tuyệt đối **không** khởi chạy cùng lúc toàn bộ MCP server khi không dùng tới:
+1. **Mặc định TẮT toàn bộ:** Trong `picoclaw-config.json`, cả 3 MCP (`jira`, `lark`, `git-sys`) mặc định để `enabled: false`.
+2. **Bật/Tắt chủ động qua CMD (`fxz.cmd`):**
+   * Dùng `fxz enable <jira|lark|git-sys>` để điền thông tin xác thực cần thiết và bật từng MCP theo nhu cầu.
+   * CLI áp dụng **giới hạn tối đa 2 MCP bật đồng thời (`MAX_ACTIVE_MCPS=2`)**, hoặc dùng `fxz switch <m1> [m2]` để tắt các MCP cũ và chỉ giữ 1–2 MCP đang dùng.
+3. **Nâng cấp Lazy/LRU Pool trong `fork-persional/picoclaw` (Lộ trình tối ưu runtime):**
+   * PicoClaw gốc (`pkg/mcp/manager.go`) spawn toàn bộ server có `enabled: true` ngay khi khởi động Agent.
+   * Để chạy tuần tự/luân phiên không cần tắt bằng tay nếu sau này dùng cả 3 MCP, nhánh custom trong `fork-persional/picoclaw` áp dụng **LRU Pool (`max_active_mcp = 2`, `idle_timeout = 300s`)**: chỉ giữ tối đa 1–2 tiến trình con đang chạy, quá 5 phút không gọi tool sẽ tự động đóng tiến trình nhàn rỗi và chỉ spawn lại khi có yêu cầu kế tiếp.
+
+### 1.2. Giao tiếp JSON-RPC 2.0 qua `stdio`
+* Host (`picoclaw`) spawn binary con (`/opt/harness-agent/current/bin/mcp-*`) với `StdinPipe`, `StdoutPipe` và `StderrPipe`.
 * **Quy tắc vàng về Stream:**
   * `stdin` / `stdout`: **Chỉ dành riêng** cho JSON-RPC 2.0 (mỗi message trên 1 dòng NDJSON theo chuẩn MCP stdio transport).
-  * `stderr`: Dùng cho structured logs (`slog`) của MCP server. `harness-agent` đọc `stderr` liên tục theo từng dòng (dùng `bufio.Scanner`) và ghi vào logger chính kèm prefix `[mcp-jira]`, `[mcp-lark]`, `[mcp-git-sys]`.
+  * `stderr`: Dùng cho structured logs (`slog`) của MCP server. Tuyệt đối không dùng `fmt.Println` ghi ra `os.Stdout`.
 * **Handshake khi khởi động:**
   1. Gửi `initialize` (`protocolVersion`, `capabilities`, `clientInfo`).
   2. Gửi `notifications/initialized`.
-  3. Gửi `tools/list` -> nạp toàn bộ danh sách tool + JSON Schema vào `ToolRegistry` để truyền cho 9Router.
+  3. Gửi `tools/list` -> nạp danh sách tool + JSON Schema vào `ToolRegistry` của PicoClaw.
 
-### 1.2. Giám sát & Tự phục hồi (Supervision)
-* **Tool Call Timeout:** Mỗi lần gọi `tools/call` có deadline mặc định `15s` (tối đa `25s` cho PR diff lớn). Nếu quá hạn, hủy `ctx` và trả lỗi timeout cho LLM.
-* **Auto-Restart với Exponential Backoff:** Nếu một MCP server bị crash bất ngờ (pipe EOF), `mcpclient.Manager` tự động respawn sau `1s -> 2s -> 4s -> ... -> max 30s`.
-* **Cô lập lỗi (Fault Isolation):** Việc `mcp-jira` sập hoặc mất mạng không làm treo `mcp-lark` hay `mcp-git-sys`, và tuyệt đối không làm sập `harness-agent`.
-* **Env Filtering:** Khi spawn tiến trình con, **chỉ truyền các biến môi trường cần thiết cho server đó** (ví dụ `mcp-jira` chỉ nhận `JIRA_*`, không nhận `DISCORD_BOT_TOKEN` hay `GITHUB_WEBHOOK_SECRET`) theo nguyên tắc tối thiểu đặc quyền.
+### 1.3. Giám sát & Cô lập bảo mật
+* **Tool Call Timeout:** Mỗi lần gọi `tools/call` có deadline mặc định `15s` (tối đa `25s` cho PR diff lớn).
+* **Cô lập lỗi (Fault Isolation):** Một MCP server lỗi hoặc mất mạng chỉ trả `isError: true` cho LLM, không làm treo các MCP khác hay `picoclaw`.
+* **Env Filtering:** Trong `picoclaw-config.json`, mục `tools.mcp.servers.<name>.env` **chỉ truyền đúng biến môi trường của MCP đó** (ví dụ `jira` chỉ nhận `JIRA_*`, không nhận `DISCORD_BOT_TOKEN` hay `GITHUB_WEBHOOK_SECRET`).
 
 ---
 

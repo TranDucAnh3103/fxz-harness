@@ -2,13 +2,15 @@
   "version": 3,
   "gateway": {
     "host": "127.0.0.1",
-    "port": 18790
+    "port": 18790,
+    "hot_reload": false,
+    "log_level": "info"
   },
   "agents": {
     "defaults": {
-      "workspace": "/var/lib/harness-agent/picoclaw-workspace",
+      "workspace": "/opt/harness-agent/data/picoclaw-workspace",
       "restrict_to_workspace": true,
-      "model_name": "9router-smart",
+      "model_name": "9router-free",
       "max_tokens": 4096,
       "context_window": 32768,
       "temperature": 0.3,
@@ -17,41 +19,70 @@
   },
   "model_list": [
     {
-      "model_name": "9router-smart",
-      "model": "openai/claude-3-7-sonnet",
+      "model_name": "9router-free",
+      "model": "openai/gemini-2.5-flash",
       "api_base": "http://127.0.0.1:20128/v1",
       "api_keys": ["REPLACE_WITH_9ROUTER_API_KEY"]
     },
     {
       "model_name": "9router-fast",
-      "model": "openai/gpt-4o-mini",
+      "model": "openai/llama-3.3-70b-versatile",
       "api_base": "http://127.0.0.1:20128/v1",
       "api_keys": ["REPLACE_WITH_9ROUTER_API_KEY"]
     }
   ],
-  "channels": {
+  "channel_list": {
     "discord": {
-      "enabled": true,
+      "enabled": false,
       "type": "discord",
-      "token": "REPLACE_WITH_DISCORD_BOT_TOKEN",
       "allow_from": ["REPLACE_WITH_YOUR_DISCORD_USER_ID"],
-      "placeholder": {
-        "enabled": true,
-        "text": ["Đang truy vấn công cụ và phân tích..."]
-      },
       "group_trigger": {
         "mention_only": true,
         "prefixes": ["/ask", "!agent"]
+      },
+      "settings": {
+        "token": "REPLACE_WITH_DISCORD_BOT_TOKEN",
+        "proxy": "",
+        "mention_only": false
       }
     }
   },
   "tools": {
+    "cron": {
+      "enabled": true,
+      "exec_timeout_minutes": 3,
+      "allow_command": false
+    },
+    "exec": {
+      "enabled": false
+    },
+    "write_file": {
+      "enabled": false
+    },
+    "edit_file": {
+      "enabled": false
+    },
+    "append_file": {
+      "enabled": false
+    },
+    "install_skill": {
+      "enabled": false
+    },
     "mcp": {
       "enabled": true,
       "servers": {
-        "jira": {
+        "git-sys": {
           "enabled": true,
-          "type": "stdio",
+          "command": "/opt/harness-agent/current/bin/mcp-git-sys",
+          "args": [],
+          "env": {
+            "GITHUB_TOKEN": "",
+            "GITLAB_TOKEN": "",
+            "TUNNEL_LOG_PATHS": "wavelink=/home/stephen/quick-tunnel.log,memostack=/home/stephen/memostack/quick-tunnel.log,nodepilot=/home/stephen/nodepilot/quick-tunnel.log"
+          }
+        },
+        "jira": {
+          "enabled": false,
           "command": "/opt/harness-agent/current/bin/mcp-jira",
           "args": [],
           "env": {
@@ -61,25 +92,23 @@
           }
         },
         "lark": {
-          "enabled": true,
-          "type": "stdio",
+          "enabled": false,
           "command": "/opt/harness-agent/current/bin/mcp-lark",
           "args": [],
           "env": {
+            "LARK_BASE_URL": "https://open.larksuite.com",
             "LARK_APP_ID": "cli_replace_me",
             "LARK_APP_SECRET": "REPLACE_WITH_LARK_SECRET",
-            "LARK_USER_OPEN_ID": "ou_replace_me"
+            "LARK_WIKI_TOKEN": "REPLACE_WITH_WIKI_TOKEN",
+            "LARK_BITABLE_TABLE_ID": "REPLACE_WITH_TABLE_ID"
           }
         },
-        "git-sys": {
+        "state": {
           "enabled": true,
-          "type": "stdio",
-          "command": "/opt/harness-agent/current/bin/mcp-git-sys",
+          "command": "/opt/harness-agent/current/bin/mcp-state",
           "args": [],
           "env": {
-            "GITHUB_TOKEN": "REPLACE_WITH_GITHUB_TOKEN",
-            "GITLAB_TOKEN": "REPLACE_WITH_GITLAB_TOKEN",
-            "TUNNEL_LOG_PATHS": "wavelink=/home/stephen/quick-tunnel.log,memostack=/home/stephen/memostack/quick-tunnel.log,nodepilot=/home/stephen/nodepilot/quick-tunnel.log,harness=/home/stephen/harness-agent-tunnel.log"
+            "SQLITE_PATH": "/opt/harness-agent/data/webhook-bridge.db"
           }
         }
       }

@@ -6,47 +6,53 @@ Tài liệu này hướng dẫn cấu hình hạ tầng thực tế trên máy c
 
 ## 1. Ma trận phân bổ cổng cập nhật (Port Allocation Matrix)
 
-Dựa trên bảng cổng hiện tại trong `thong_tin_home_server.txt` và `huong_dan_khoi_dong_va_tra_cuu_tunnel.txt`, `harness-agent` sử dụng cổng **`127.0.0.1:8090`** (tách biệt hoàn toàn với 8080, 8088, 17880):
+Dựa trên bảng cổng hiện tại trong `thong_tin_home_server.txt` và `huong_dan_khoi_dong_va_tra_cuu_tunnel.txt`, toàn bộ cụm dịch vụ `harness-agent` (`9router-go`, `picoclaw`, `webhook-bridge`) chỉ bind trên loopback `127.0.0.1` tại các cổng riêng biệt:
 
-| Cổng (Port) | Giao thức | Bind Address | Dịch vụ / Tiến trình | Ghi chú |
+| Cổng (Port) | Giao thức | Bind Address | Dịch vụ / Tiến trình | Trạng thái mặc định |
 | :--- | :--- | :--- | :--- | :--- |
-| `22` | TCP | `0.0.0.0` (chặn qua Tailscale/SSH Key) | OpenSSH Server | Quản trị SSH từ `100.80.113.123` (`ssh homeserver`) |
-| `80` | TCP | `0.0.0.0` | Nginx System (Host) | Trang mặc định Ubuntu |
-| `3306`, `33060` | TCP | `127.0.0.1` / host | MySQL Server (Native) | DB cho WaveLink (`audio_app`) |
-| `8080` | TCP | Host | `wavelink-backend` (Docker) | Có `tunnel-wavelink.service` |
-| `8088` | TCP | `127.0.0.1` | `memostack-nginx` (Docker) -> `:5000` | Có `tunnel-memostack.service` |
-| `17880` | TCP | `127.0.0.1` | `hscc-api.service` (Native NodePilot) | Có `tunnel-nodepilot.service` |
-| **`8090`** *(MỚI)* | **TCP** | **`127.0.0.1`** | **`harness-agent.service` (Native Go)** | **Webhook Receiver (`/webhooks/*`) + `/healthz` + `/metrics`** |
+| `22` | TCP | `0.0.0.0` (chặn qua Tailscale/SSH Key) | OpenSSH Server | Đang chạy |
+| `80` | TCP | `0.0.0.0` | Nginx System (Host) | Đang chạy |
+| `3306`, `33060` | TCP | `127.0.0.1` / host | MySQL Server (Native) | Đang chạy (WaveLink) |
+| `8080` | TCP | Host | `wavelink-backend` (Docker) | Đang chạy (`tunnel-wavelink`) |
+| `8088` | TCP | `127.0.0.1` | `memostack-nginx` (Docker) -> `:5000` | Đang chạy (`tunnel-memostack`) |
+| `17880` | TCP | `127.0.0.1` | `hscc-api.service` (Native NodePilot) | Đang chạy (`tunnel-nodepilot`) |
+| **`8090`** *(MỚI)* | **TCP** | **`127.0.0.1`** | **`webhook-bridge.service` (Native Go)** | **Tắt mặc định** (`fxz enable webhook` để bật) |
+| **`18790`** *(MỚI)* | **TCP** | **`127.0.0.1`** | **`picoclaw.service` (Native Go)** | **Bật** (Discord Bot + ReAct + 1–2 MCP) |
+| **`20128`** *(MỚI)* | **TCP** | **`127.0.0.1`** | **`9router.service` (`9router-go` Native Go)** | **Bật** (LLM Gateway + Dashboard qua SSH) |
 | `41641` | UDP | `0.0.0.0` | Tailscale Daemon (`tailscale0`) | IP cố định `100.123.94.61` |
 
 ---
 
-## 2. Cấu trúc thư mục triển khai trên Server (`homeserver310306`)
+## 2. Cấu trúc thư mục hợp nhất trên Server (`/opt/harness-agent/`)
 
-Thay vì chạy lẫn vào `/home/stephen` hoặc dùng Docker, `harness-agent` được bố trí chuẩn FHS Linux với cơ chế **atomic symlink** phục vụ rollback tức thì:
+Toàn bộ binary, cấu hình, secret, dữ liệu runtime (`9router-go`, `picoclaw`, `webhook-bridge`, 3 MCP servers) và backup được **gom chung hoàn toàn trong 1 thư mục duy nhất `/opt/harness-agent/`** với cơ chế **atomic symlink** phục vụ rollback tức thì:
 
 ```text
 /opt/harness-agent/
 ├── current -> /opt/harness-agent/releases/v0.1.0   # Symlink trỏ bản đang chạy
-└── releases/
-    ├── v0.1.0/
-    │   └── bin/
-    │       ├── harness-agent
-    │       ├── mcp-jira
-    │       ├── mcp-lark
-    │       └── mcp-git-sys
-    └── v0.1.1/ ...
-
-/etc/harness-agent/
-├── config.yaml          # Cấu hình production (chmod 644)
-└── secrets.env          # Biến môi trường nhạy cảm (chmod 600, sở hữu stephen:stephen)
-
-/var/lib/harness-agent/
-├── agent.db             # File SQLite chính (kèm .db-wal, .db-shm)
-└── backups/             # Lưu 7 bản backup SQLite gần nhất
+├── releases/
+│   ├── v0.1.0/
+│   │   └── bin/
+│   │       ├── 9router-go          # fork-persional/9router-go (GOAMD64=v1)
+│   │       ├── picoclaw            # fork-persional/picoclaw (GOAMD64=v1)
+│   │       ├── webhook-bridge      # PR Webhook Receiver + SQLite dedup
+│   │       ├── mcp-jira            # MCP Server (mặc định tắt)
+│   │       ├── mcp-lark            # MCP Server (mặc định tắt)
+│   │       └── mcp-git-sys         # MCP Server (mặc định tắt)
+│   └── v0.1.1/ ...
+├── config/                         # chmod 700 (chứa cấu hình & secrets)
+│   ├── 9router.env                 # JWT_SECRET, INITIAL_PASSWORD, PORT=20128 (chmod 600)
+│   ├── harness.env                 # Secrets cho webhook-bridge (chmod 600)
+│   └── picoclaw-config.json        # Cấu hình Discord, 9Router & bật/tắt từng MCP (chmod 600)
+├── data/                           # ReadWritePaths cho tất cả systemd units
+│   ├── 9router/                    # DATA_DIR của 9router-go
+│   ├── picoclaw-workspace/         # AGENTS.md, HEARTBEAT.md
+│   ├── webhook-bridge.db           # File SQLite WAL của webhook-bridge
+│   └── backups/                    # Lưu 7 bản backup gần nhất
+└── logs/                           # Log phụ (log chính xem qua journalctl)
 ```
 
-**Lưu ý phân quyền:** Chạy dưới user `stephen` (hoặc user riêng trong nhóm `docker` và có quyền đọc `/home/stephen/*.log`) giúp `mcp-git-sys` đọc được trực tiếp:
+**Lưu ý phân quyền:** Chạy dưới user `stephen` (thuộc nhóm `docker` và có quyền đọc `/home/stephen/*.log`) giúp `mcp-git-sys` khi được bật có thể đọc được trực tiếp:
 * `/home/stephen/quick-tunnel.log`
 * `/home/stephen/memostack/quick-tunnel.log`
 * `/home/stephen/nodepilot/quick-tunnel.log`
@@ -54,63 +60,19 @@ Thay vì chạy lẫn vào `/home/stephen` hoặc dùng Docker, `harness-agent` 
 
 ---
 
-## 3. Cấu hình `systemd` Service (`harness-agent.service`)
+## 3. Cấu hình 3 `systemd` Services (Chạy lẻ, chung `/opt/harness-agent/`)
 
-File: `/etc/systemd/system/harness-agent.service`
+Các file mẫu được quản lý trong `deploy/systemd/`:
+1. **`/etc/systemd/system/9router.service` (Bật mặc định):** Chạy `/opt/harness-agent/current/bin/9router-go serve`, nạp `/opt/harness-agent/config/9router.env`, `DATA_DIR=/opt/harness-agent/data/9router`, `PORT=20128`, `GOMEMLIMIT=60MiB`, `MemoryHigh=70M`, `MemoryMax=100M`, `ReadWritePaths=/opt/harness-agent/data`.
+2. **`/etc/systemd/system/picoclaw.service` (Bật mặc định):** Chạy `/opt/harness-agent/current/bin/picoclaw gateway`, dùng `PICOCLAW_CONFIG=/opt/harness-agent/config/picoclaw-config.json`, `GOMEMLIMIT=40MiB`, `MemoryHigh=65M`, `MemoryMax=90M`, `ReadWritePaths=/opt/harness-agent/data`.
+3. **`/etc/systemd/system/webhook-bridge.service` (TẮT mặc định — bật bằng `fxz enable webhook`):** Chạy `/opt/harness-agent/current/bin/webhook-bridge -listen 127.0.0.1:8090 -db /opt/harness-agent/data/webhook-bridge.db`, nạp `/opt/harness-agent/config/harness.env`, `GOMEMLIMIT=20MiB`, `MemoryHigh=25M`, `MemoryMax=40M`, `ReadWritePaths=/opt/harness-agent/data`.
 
-```ini
-[Unit]
-Description=Personal AI Harness Agent & MCP Orchestrator
-Documentation=https://github.com/tranducanh3103/harness-agent
-After=network-online.target tailscaled.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=stephen
-Group=stephen
-WorkingDirectory=/var/lib/harness-agent
-
-# Biến môi trường & Tối ưu Go GC cho RAM thấp
-EnvironmentFile=/etc/harness-agent/secrets.env
-Environment="TZ=Asia/Ho_Chi_Minh"
-Environment="GOMEMLIMIT=65MiB"
-Environment="GOGC=50"
-
-ExecStart=/opt/harness-agent/current/bin/harness-agent -config /etc/harness-agent/config.yaml
-
-# Tự phục hồi khi crash hoặc reboot
-Restart=always
-RestartSec=5s
-StartLimitIntervalSec=300
-StartLimitBurst=5
-TimeoutStopSec=15s
-
-# Giới hạn tài nguyên cgroup bảo vệ WaveLink / MemoStack / MySQL
-MemoryHigh=95M
-MemoryMax=128M
-CPUQuota=80%
-TasksMax=64
-
-# Hardening nhẹ (giữ nguyên khả năng đọc /proc và chạy docker ps / systemctl status)
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=/var/lib/harness-agent
-
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=harness-agent
-
-[Install]
-WantedBy=multi-user.target
-```
-
-**Lệnh kích hoạt lần đầu trên `homeserver310306`:**
+**Lệnh kích hoạt phần lõi lần đầu trên `homeserver310306`:**
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now harness-agent.service
-sudo systemctl status harness-agent.service
+sudo systemctl enable --now 9router.service picoclaw.service
+# webhook-bridge.service giữ disabled mặc định; chỉ bật khi chạy: fxz enable webhook
+systemctl status 9router picoclaw --no-pager
 ```
 
 ---

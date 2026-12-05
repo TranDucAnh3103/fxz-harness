@@ -1,18 +1,19 @@
 [Unit]
 Description=PicoClaw AI Agent Gateway (Discord + ReAct + Cron + MCP)
-After=network-online.target tailscaled.service
-Wants=network-online.target
+After=network-online.target tailscaled.service 9router.service
+Wants=network-online.target 9router.service
 
 [Service]
 Type=simple
 User=stephen
 Group=stephen
-WorkingDirectory=/var/lib/harness-agent
+WorkingDirectory=/opt/harness-agent/data
 
 Environment="TZ=Asia/Ho_Chi_Minh"
-Environment="GOMEMLIMIT=40MiB"
+Environment="GOMEMLIMIT=45MiB"
 Environment="GOGC=50"
-Environment="PICOCLAW_CONFIG=/etc/harness-agent/picoclaw-config.json"
+Environment="PICOCLAW_CONFIG=/opt/harness-agent/config/picoclaw-config.json"
+Environment="FXZ_DISCORD_POLICY_FILE=/opt/harness-agent/config/discord-policy.json"
 
 ExecStart=/opt/harness-agent/current/bin/picoclaw gateway
 
@@ -22,16 +23,15 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 TimeoutStopSec=15s
 
-# Bảo vệ RAM cho WaveLink / MemoStack / MySQL
-MemoryHigh=65M
-MemoryMax=90M
+MemoryHigh=75M
+MemoryMax=120M
 CPUQuota=80%
 TasksMax=64
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/harness-agent
+ReadWritePaths=/opt/harness-agent/data
 
 StandardOutput=journal
 StandardError=journal

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -41,6 +42,12 @@ func main() {
 	}
 	defer func() { _ = st.Close() }()
 
+	if recovered, recErr := st.RecoverStuckWebhooks(ctx); recErr != nil {
+		logger.Warn("failed to recover stuck webhooks", "error", recErr)
+	} else if recovered > 0 {
+		logger.Info("recovered interrupted webhook records", "count", recovered)
+	}
+
 	gitClient := gitsys.NewGitClient(os.Getenv("GITHUB_TOKEN"), os.Getenv("GITLAB_TOKEN"), nil)
 	llmClient := llm.NewClient(os.Getenv("LLM_BASE_URL"), os.Getenv("LLM_API_KEY"), os.Getenv("LLM_MODEL_FAST"), nil)
 	notifier := webhook.NewDiscordNotifier(
@@ -59,7 +66,16 @@ func main() {
 		Notifier:     notifier,
 		Logger:       logger,
 	})
-	whSrv.StartWorkers(ctx)
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	whSrv.StartWorkers(workerCtx)
+
+	pollSec := 180
+	if rawPoll := os.Getenv("PR_POLL_INTERVAL_SEC"); rawPoll != "" {
+		if parsed, convErr := strconv.Atoi(rawPoll); convErr == nil && parsed >= 30 {
+			pollSec = parsed
+		}
+	}
+	whSrv.StartPRWatcher(workerCtx, time.Duration(pollSec)*time.Second)
 
 	httpSrv := &http.Server{
 		Addr:              *listenAddr,
@@ -82,7 +98,21 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
-	whSrv.StopWorkers()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Cancel flusher loop first, wait for any in-flight PR job up to drain timeout.
+		whSrv.StopWorkers()
+	}()
+	// Give active workers up to 12s to finish before cancelling workerCtx.
+	select {
+	case <-done:
+		workerCancel()
+	case <-time.After(12 * time.Second):
+		workerCancel()
+		<-done
+	}
 }
 
 func envOr(key, fallback string) string {
