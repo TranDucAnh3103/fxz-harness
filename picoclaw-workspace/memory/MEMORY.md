@@ -3,11 +3,14 @@
 - **Tên Agent:** FXZ harness
 - **Chủ sở hữu:** Stephen (Discord User ID: `833694103602331688`, GitHub: `TranDucAnh3103`)
 - **Discord Server (`Stephen-harness`):** `1578704224639000586`
-  - `#chung`: `1578704226480295979`
-  - `#check-server`: `1578718984151236692`
-  - `#daily-report`: `1578719025687433308`
-  - `#lệnh`: `1578735703620198491`
-  - `#reivew-pr`: `1578736497278844988`
+  - **Nhóm `TRUNG TÂM ĐIỀU HÀNH`:** `#chung` (`1578704226480295979`), `#lệnh` (`1578735703620198491`), `#thong-bao` (`1578771663070429354`)
+  - **Nhóm `BÁO CÁO & CÔNG VIỆC`:** `#daily-report` (`1578719025687433308`), `#reivew-pr` (`1578736497278844988`)
+  - **Nhóm `HẠ TẦNG & KHỞI ĐỘNG VPS`:** `#check-server` (`1578718984151236692`), `#khoi-dong-vps` (`1578771665498808460`), `#nodepilot` (`1578771667939893359`)
+  - **Nhóm `HỆ SINH THÁI DỰ ÁN`:** `#wavelink` (`1578771670473248889`), `#memostack` (`1578771673031774328`)
+- **URL Dự án Web:**
+  - WaveLink: `https://wavelink-audio-app.zhost.education/home`
+  - NodePilot: `https://node-pilot-frm5.vercel.app/`
+  - MemoStack: `https://notestephen.vercel.app/`
 - **Địa điểm thời tiết mặc định:** Thủ Đức, TP.HCM và Quận 1, TP.HCM
 - **Lark Base Học tập:** Wiki Node `YZCfwQBVxiKeT1k5WhllKUVZgSb`, Table `Học kỳ IV` (`tbld4Hu9QvsgH5J8`)
 - **Máy chủ vận hành:** `homeserver310306` (`Asia/Ho_Chi_Minh`, UTC+7)

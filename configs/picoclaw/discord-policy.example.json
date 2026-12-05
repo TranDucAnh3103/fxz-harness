@@ -2,83 +2,55 @@
   "guild_id": "REPLACE_WITH_DISCORD_GUILD_ID",
   "protected_channels": {
     "REPLACE_WITH_CHUNG_CHANNEL_ID": "#chung",
-    "REPLACE_WITH_CHECK_SERVER_CHANNEL_ID": "#check-server",
-    "REPLACE_WITH_DAILY_REPORT_CHANNEL_ID": "#daily-report",
     "REPLACE_WITH_LENH_CHANNEL_ID": "#lệnh",
-    "REPLACE_WITH_REVIEW_PR_CHANNEL_ID": "#reivew-pr"
+    "REPLACE_WITH_THONG_BAO_CHANNEL_ID": "#thong-bao",
+    "REPLACE_WITH_DAILY_REPORT_CHANNEL_ID": "#daily-report",
+    "REPLACE_WITH_REVIEW_PR_CHANNEL_ID": "#reivew-pr",
+    "REPLACE_WITH_CHECK_SERVER_CHANNEL_ID": "#check-server",
+    "REPLACE_WITH_KHOI_DONG_CHANNEL_ID": "#khoi-dong-vps",
+    "REPLACE_WITH_NODEPILOT_CHANNEL_ID": "#nodepilot",
+    "REPLACE_WITH_WAVELINK_CHANNEL_ID": "#wavelink",
+    "REPLACE_WITH_MEMOSTACK_CHANNEL_ID": "#memostack"
   },
   "allowed_commands_by_channel": {
     "REPLACE_WITH_CHECK_SERVER_CHANNEL_ID": [
-      "check-server",
-      "ram",
-      "services",
-      "docker",
-      "tunnels",
-      "weather",
-      "clear-chat",
-      "fxz"
+      "check-server", "ram", "services", "docker", "tunnels", "weather", "quota", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_THONG_BAO_CHANNEL_ID": [
+      "quota", "check-server", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_KHOI_DONG_CHANNEL_ID": [
+      "vps-start", "vps-restart", "vps-boot-history", "np-set-pin", "np-unlock", "np-lock", "check-server", "tunnels", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_NODEPILOT_CHANNEL_ID": [
+      "np-set-pin", "np-unlock", "np-lock", "np-status", "np-metrics", "np-audit", "np-logs", "vps-start", "vps-restart", "vps-boot-history", "quota", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_WAVELINK_CHANNEL_ID": [
+      "yt-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync", "wl-connect", "wl-import", "wl-list", "wl-stats", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_MEMOSTACK_CHANNEL_ID": [
+      "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_DAILY_REPORT_CHANNEL_ID": [
-      "daily-report",
-      "morning",
-      "evening",
-      "weather",
-      "jira",
-      "lark",
-      "clear-chat",
-      "fxz"
+      "daily-report", "morning", "evening", "weather", "jira", "lark", "quota", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_REVIEW_PR_CHANNEL_ID": [
-      "watch-repo",
-      "unwatch-repo",
-      "watch-pr",
-      "unwatch-pr",
-      "list-watch",
-      "pr-review",
-      "pr-limit",
-      "clear-chat",
-      "fxz"
-    ],
-    "REPLACE_WITH_LENH_CHANNEL_ID": [
-      "check-server",
-      "ram",
-      "services",
-      "docker",
-      "tunnels",
-      "weather",
-      "set-weather",
-      "daily-report",
-      "morning",
-      "evening",
-      "jira",
-      "lark",
-      "watch-repo",
-      "unwatch-repo",
-      "watch-pr",
-      "unwatch-pr",
-      "list-watch",
-      "pr-review",
-      "pr-limit",
-      "save-note",
-      "notes",
-      "memory",
-      "forget",
-      "reflect",
-      "clear-chat",
-      "fxz"
+      "watch-repo", "unwatch-repo", "watch-pr", "unwatch-pr", "list-watch", "pr-review", "pr-limit", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_CHUNG_CHANNEL_ID": [
-      "weather",
-      "set-weather",
-      "jira",
-      "lark",
-      "save-note",
-      "notes",
-      "memory",
-      "forget",
-      "reflect",
-      "clear-chat",
-      "fxz"
+      "weather", "set-weather", "jira", "lark", "save-note", "notes", "memory", "forget", "reflect", "memo-search", "quota", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_LENH_CHANNEL_ID": [
+      "check-server", "ram", "services", "docker", "tunnels", "weather", "set-weather",
+      "daily-report", "morning", "evening", "jira", "lark",
+      "watch-repo", "unwatch-repo", "watch-pr", "unwatch-pr", "list-watch", "pr-review", "pr-limit",
+      "save-note", "notes", "memory", "forget", "reflect",
+      "np-set-pin", "np-unlock", "np-lock", "np-status", "np-metrics", "np-audit", "np-logs",
+      "vps-start", "vps-restart", "vps-boot-history", "quota",
+      "yt-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
+      "wl-connect", "wl-import", "wl-list", "wl-stats",
+      "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add",
+      "clear-chat", "fxz"
     ]
   }
 }

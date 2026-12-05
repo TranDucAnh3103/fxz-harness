@@ -1,0 +1,672 @@
+package vault
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	pbkdf2Iterations = 100000
+	sessionTTL       = 30 * 24 * time.Hour
+	maxFailedPIN     = 5
+	pinLockDuration  = 15 * time.Minute
+)
+
+var (
+	ErrInvalidPIN    = errors.New("mã PIN phải gồm đúng 6 chữ số")
+	ErrPINNotSet     = errors.New("chưa thiết lập mã PIN Root; hãy dùng lệnh /np-set-pin")
+	ErrPINLocked     = errors.New("mã PIN tạm khóa do nhập sai nhiều lần")
+	ErrPINRequired   = errors.New("không có quyền Root: phiên 30 ngày chưa mở hoặc hết hạn, vui lòng chạy /np-unlock hoặc nhập PIN 6 số")
+	ErrWrongPIN      = errors.New("mã PIN hoặc mã reset không đúng")
+	ErrVaultNotFound = errors.New("không tìm thấy tài khoản trong vault")
+)
+
+// RootPINConfig holds hashed 6-digit Root PIN state and active 30-day Discord user sessions.
+type RootPINConfig struct {
+	SaltHex        string            `json:"salt_hex"`
+	HashHex        string            `json:"hash_hex"`
+	FailedAttempts int               `json:"failed_attempts"`
+	LockedUntil    string            `json:"locked_until,omitempty"`
+	Sessions       map[string]string `json:"sessions,omitempty"` // discordUserID -> RFC3339 expiry
+	UpdatedAt      string            `json:"updated_at,omitempty"`
+}
+
+// MemoAccount stores encrypted MemoStack credentials.
+type MemoAccount struct {
+	Alias     string `json:"alias"`
+	Email     string `json:"email"`
+	Password  string `json:"password"`
+	BaseURL   string `json:"base_url"`
+	IsDefault bool   `json:"is_default"`
+	AddedAt   string `json:"added_at"`
+}
+
+// MemoAccountInfo is the redacted public metadata returned to callers/LLM.
+type MemoAccountInfo struct {
+	Alias     string `json:"alias"`
+	Email     string `json:"email"`
+	BaseURL   string `json:"base_url"`
+	IsDefault bool   `json:"is_default"`
+	AddedAt   string `json:"added_at"`
+}
+
+// WaveLinkAccount stores encrypted WaveLink login credentials.
+type WaveLinkAccount struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	BaseURL  string `json:"base_url"`
+	AddedAt  string `json:"added_at"`
+}
+
+// YouTubeOAuth stores encrypted Google OAuth 2.0 credentials for youtube.readonly.
+type YouTubeOAuth struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	RefreshToken string `json:"refresh_token"`
+	AccountLabel string `json:"account_label"`
+	ConnectedAt  string `json:"connected_at"`
+}
+
+type vaultPayload struct {
+	RootPIN  RootPINConfig    `json:"root_pin"`
+	Memo     []MemoAccount    `json:"memo_accounts,omitempty"`
+	WaveLink *WaveLinkAccount `json:"wavelink,omitempty"`
+	YouTube  *YouTubeOAuth    `json:"youtube,omitempty"`
+}
+
+// Vault provides AES-256-GCM encrypted storage on disk for sensitive user credentials and Root PIN sessions.
+type Vault struct {
+	mu      sync.Mutex
+	dir     string
+	nowFunc func() time.Time
+}
+
+// Open constructs a Vault backed by dir (creating dir with 0700 and generating master.key if absent).
+func Open(dir string) (*Vault, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		dir = "/opt/harness-agent/secrets"
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create vault dir %s: %w", dir, err)
+	}
+	v := &Vault{dir: dir, nowFunc: time.Now}
+	if _, err := v.ensureMasterKey(); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func (v *Vault) masterKeyPath() string { return filepath.Join(v.dir, "master.key") }
+func (v *Vault) vaultFilePath() string { return filepath.Join(v.dir, "vault.enc") }
+
+func (v *Vault) ensureMasterKey() ([]byte, error) {
+	p := v.masterKeyPath()
+	raw, err := os.ReadFile(p)
+	if err == nil {
+		decoded, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if err != nil || len(decoded) != 32 {
+			return nil, fmt.Errorf("invalid master key in %s", p)
+		}
+		return decoded, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read master key: %w", err)
+	}
+
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("generate master key: %w", err)
+	}
+	if err := writeAtomic(p, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+func (v *Vault) loadLocked() (vaultPayload, []byte, error) {
+	key, err := v.ensureMasterKey()
+	if err != nil {
+		return vaultPayload{}, nil, err
+	}
+	raw, err := os.ReadFile(v.vaultFilePath())
+	if os.IsNotExist(err) {
+		return vaultPayload{}, key, nil
+	}
+	if err != nil {
+		return vaultPayload{}, nil, fmt.Errorf("read vault: %w", err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return vaultPayload{}, nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return vaultPayload{}, nil, err
+	}
+	if len(raw) < gcm.NonceSize() {
+		return vaultPayload{}, nil, fmt.Errorf("corrupted vault ciphertext")
+	}
+	nonce, ct := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+	pt, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return vaultPayload{}, nil, fmt.Errorf("decrypt vault: %w", err)
+	}
+	var payload vaultPayload
+	if err := json.Unmarshal(pt, &payload); err != nil {
+		return vaultPayload{}, nil, fmt.Errorf("decode vault json: %w", err)
+	}
+	return payload, key, nil
+}
+
+func (v *Vault) saveLocked(payload vaultPayload, key []byte) error {
+	pt, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode vault json: %w", err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	ct := gcm.Seal(nonce, nonce, pt, nil)
+	return writeAtomic(v.vaultFilePath(), ct, 0o600)
+}
+
+func isSixDigitPIN(pin string) bool {
+	if len(pin) != 6 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if pin[i] < '0' || pin[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	prf := func(key, data []byte) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write(data)
+		return h.Sum(nil)
+	}
+	numBlocks := (keyLen + 31) / 32
+	var dk []byte
+	for block := 1; block <= numBlocks; block++ {
+		u := make([]byte, len(salt)+4)
+		copy(u, salt)
+		u[len(salt)] = byte(block >> 24)
+		u[len(salt)+1] = byte(block >> 16)
+		u[len(salt)+2] = byte(block >> 8)
+		u[len(salt)+3] = byte(block)
+		u = prf(password, u)
+		t := append([]byte(nil), u...)
+		for i := 2; i <= iter; i++ {
+			u = prf(password, u)
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		dk = append(dk, t...)
+	}
+	return dk[:keyLen]
+}
+
+func hashPIN(pin string, salt []byte) string {
+	return hex.EncodeToString(pbkdf2SHA256([]byte(pin), salt, pbkdf2Iterations, 32))
+}
+
+func verifyPINHash(pin string, cfg RootPINConfig) bool {
+	salt, err := hex.DecodeString(cfg.SaltHex)
+	if err != nil || len(salt) == 0 {
+		return false
+	}
+	expected, err := hex.DecodeString(cfg.HashHex)
+	if err != nil || len(expected) == 0 {
+		return false
+	}
+	actual := pbkdf2SHA256([]byte(pin), salt, pbkdf2Iterations, len(expected))
+	return subtle.ConstantTimeCompare(actual, expected) == 1
+}
+
+// HasRootPIN returns true if a 6-digit Root PIN has been configured.
+func (v *Vault) HasRootPIN() (bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return false, err
+	}
+	return p.RootPIN.HashHex != "", nil
+}
+
+// SetRootPIN sets or rotates the 6-digit Root PIN. If a PIN is already set, either oldPIN or a valid resetKey is required.
+func (v *Vault) SetRootPIN(oldPIN, newPIN, resetKey, expectedResetKey string) error {
+	newPIN = strings.TrimSpace(newPIN)
+	if !isSixDigitPIN(newPIN) {
+		return ErrInvalidPIN
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+
+	if p.RootPIN.HashHex != "" {
+		resetOK := expectedResetKey != "" && resetKey != "" &&
+			subtle.ConstantTimeCompare([]byte(strings.TrimSpace(resetKey)), []byte(strings.TrimSpace(expectedResetKey))) == 1
+		if !resetOK && !verifyPINHash(strings.TrimSpace(oldPIN), p.RootPIN) {
+			return ErrWrongPIN
+		}
+	}
+
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	p.RootPIN.SaltHex = hex.EncodeToString(salt)
+	p.RootPIN.HashHex = hashPIN(newPIN, salt)
+	p.RootPIN.FailedAttempts = 0
+	p.RootPIN.LockedUntil = ""
+	p.RootPIN.Sessions = make(map[string]string) // invalidate old sessions on PIN change/reset
+	p.RootPIN.UpdatedAt = v.nowFunc().UTC().Format(time.RFC3339)
+	return v.saveLocked(p, key)
+}
+
+// UnlockRootPIN verifies the 6-digit PIN and activates a 30-day Root session for userID.
+func (v *Vault) UnlockRootPIN(userID, pin string) (time.Time, error) {
+	userID = strings.TrimSpace(userID)
+	pin = strings.TrimSpace(pin)
+	if !isSixDigitPIN(pin) {
+		return time.Time{}, ErrInvalidPIN
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if p.RootPIN.HashHex == "" {
+		return time.Time{}, ErrPINNotSet
+	}
+
+	now := v.nowFunc().UTC()
+	if p.RootPIN.LockedUntil != "" {
+		if until, err := time.Parse(time.RFC3339, p.RootPIN.LockedUntil); err == nil && now.Before(until) {
+			return time.Time{}, fmt.Errorf("%w (thử lại sau %s)", ErrPINLocked, until.Local().Format("15:04"))
+		}
+		p.RootPIN.LockedUntil = ""
+	}
+
+	if !verifyPINHash(pin, p.RootPIN) {
+		p.RootPIN.FailedAttempts++
+		if p.RootPIN.FailedAttempts >= maxFailedPIN {
+			p.RootPIN.LockedUntil = now.Add(pinLockDuration).Format(time.RFC3339)
+			p.RootPIN.FailedAttempts = 0
+		}
+		_ = v.saveLocked(p, key)
+		return time.Time{}, ErrWrongPIN
+	}
+
+	p.RootPIN.FailedAttempts = 0
+	p.RootPIN.LockedUntil = ""
+	if p.RootPIN.Sessions == nil {
+		p.RootPIN.Sessions = make(map[string]string)
+	}
+	expires := now.Add(sessionTTL)
+	p.RootPIN.Sessions[userID] = expires.Format(time.RFC3339)
+	if err := v.saveLocked(p, key); err != nil {
+		return time.Time{}, err
+	}
+	return expires, nil
+}
+
+// LockRootPIN revokes the 30-day Root session for userID (or all users if userID is empty).
+func (v *Vault) LockRootPIN(userID string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if userID == "" {
+		p.RootPIN.Sessions = make(map[string]string)
+	} else if p.RootPIN.Sessions != nil {
+		delete(p.RootPIN.Sessions, userID)
+	}
+	return v.saveLocked(p, key)
+}
+
+// VerifyPINOrSession authorizes privileged operations either via active 30-day session or inline 6-digit PIN.
+// When an inline PIN succeeds, it also refreshes the 30-day session for userID.
+func (v *Vault) VerifyPINOrSession(userID, inlinePIN string) error {
+	userID = strings.TrimSpace(userID)
+	inlinePIN = strings.TrimSpace(inlinePIN)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if p.RootPIN.HashHex == "" {
+		return ErrPINNotSet
+	}
+
+	now := v.nowFunc().UTC()
+	if inlinePIN != "" {
+		if !isSixDigitPIN(inlinePIN) {
+			return ErrWrongPIN
+		}
+		if p.RootPIN.LockedUntil != "" {
+			if until, err := time.Parse(time.RFC3339, p.RootPIN.LockedUntil); err == nil && now.Before(until) {
+				return ErrPINLocked
+			}
+		}
+		if !verifyPINHash(inlinePIN, p.RootPIN) {
+			p.RootPIN.FailedAttempts++
+			if p.RootPIN.FailedAttempts >= maxFailedPIN {
+				p.RootPIN.LockedUntil = now.Add(pinLockDuration).Format(time.RFC3339)
+				p.RootPIN.FailedAttempts = 0
+			}
+			_ = v.saveLocked(p, key)
+			return ErrWrongPIN
+		}
+		p.RootPIN.FailedAttempts = 0
+		p.RootPIN.LockedUntil = ""
+		if p.RootPIN.Sessions == nil {
+			p.RootPIN.Sessions = make(map[string]string)
+		}
+		if userID != "" {
+			p.RootPIN.Sessions[userID] = now.Add(sessionTTL).Format(time.RFC3339)
+		}
+		return v.saveLocked(p, key)
+	}
+
+	if userID != "" && p.RootPIN.Sessions != nil {
+		if expStr, ok := p.RootPIN.Sessions[userID]; ok {
+			if exp, err := time.Parse(time.RFC3339, expStr); err == nil && now.Before(exp) {
+				return nil
+			}
+			delete(p.RootPIN.Sessions, userID)
+			_ = v.saveLocked(p, key)
+		}
+	}
+	return ErrPINRequired
+}
+
+// RootSessionExpiry returns the active 30-day expiry timestamp for userID if unlocked.
+func (v *Vault) RootSessionExpiry(userID string) (time.Time, bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if p.RootPIN.Sessions == nil {
+		return time.Time{}, false, nil
+	}
+	expStr, ok := p.RootPIN.Sessions[strings.TrimSpace(userID)]
+	if !ok {
+		return time.Time{}, false, nil
+	}
+	exp, err := time.Parse(time.RFC3339, expStr)
+	if err != nil || !v.nowFunc().UTC().Before(exp) {
+		return time.Time{}, false, nil
+	}
+	return exp, true, nil
+}
+
+// UpsertMemoAccount stores or updates a MemoStack account in the encrypted vault.
+func (v *Vault) UpsertMemoAccount(alias, email, password, baseURL string, makeDefault bool) error {
+	alias = strings.TrimSpace(alias)
+	email = strings.TrimSpace(email)
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:8088"
+	}
+	if alias == "" {
+		alias = email
+	}
+	if alias == "" || email == "" || password == "" {
+		return fmt.Errorf("alias, email, and password are required")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if len(p.Memo) == 0 {
+		makeDefault = true
+	}
+	if makeDefault {
+		for i := range p.Memo {
+			p.Memo[i].IsDefault = false
+		}
+	}
+	nowStr := v.nowFunc().UTC().Format(time.RFC3339)
+	found := false
+	for i := range p.Memo {
+		if strings.EqualFold(p.Memo[i].Alias, alias) || strings.EqualFold(p.Memo[i].Email, email) {
+			p.Memo[i].Alias = alias
+			p.Memo[i].Email = email
+			p.Memo[i].Password = password
+			p.Memo[i].BaseURL = baseURL
+			if makeDefault {
+				p.Memo[i].IsDefault = true
+			}
+			p.Memo[i].AddedAt = nowStr
+			found = true
+			break
+		}
+	}
+	if !found {
+		p.Memo = append(p.Memo, MemoAccount{
+			Alias:     alias,
+			Email:     email,
+			Password:  password,
+			BaseURL:   baseURL,
+			IsDefault: makeDefault,
+			AddedAt:   nowStr,
+		})
+	}
+	return v.saveLocked(p, key)
+}
+
+// GetMemoAccount returns credentials for the named alias/email or the default account if selector is empty.
+func (v *Vault) GetMemoAccount(selector string) (MemoAccount, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return MemoAccount{}, err
+	}
+	if len(p.Memo) == 0 {
+		return MemoAccount{}, ErrVaultNotFound
+	}
+	sel := strings.TrimSpace(selector)
+	if sel != "" {
+		for _, a := range p.Memo {
+			if strings.EqualFold(a.Alias, sel) || strings.EqualFold(a.Email, sel) {
+				return a, nil
+			}
+		}
+		return MemoAccount{}, ErrVaultNotFound
+	}
+	for _, a := range p.Memo {
+		if a.IsDefault {
+			return a, nil
+		}
+	}
+	return p.Memo[0], nil
+}
+
+// ListMemoAccountsSafe lists configured MemoStack accounts without exposing passwords.
+func (v *Vault) ListMemoAccountsSafe() ([]MemoAccountInfo, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MemoAccountInfo, 0, len(p.Memo))
+	for _, a := range p.Memo {
+		out = append(out, MemoAccountInfo{
+			Alias:     a.Alias,
+			Email:     a.Email,
+			BaseURL:   a.BaseURL,
+			IsDefault: a.IsDefault,
+			AddedAt:   a.AddedAt,
+		})
+	}
+	return out, nil
+}
+
+// SetWaveLinkAccount saves WaveLink backend credentials into the encrypted vault.
+func (v *Vault) SetWaveLinkAccount(username, password, baseURL string) error {
+	username = strings.TrimSpace(username)
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:8080"
+	}
+	if username == "" || password == "" {
+		return fmt.Errorf("username and password are required")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	p.WaveLink = &WaveLinkAccount{
+		Username: username,
+		Password: password,
+		BaseURL:  baseURL,
+		AddedAt:  v.nowFunc().UTC().Format(time.RFC3339),
+	}
+	return v.saveLocked(p, key)
+}
+
+// GetWaveLinkAccount retrieves WaveLink credentials from the encrypted vault.
+func (v *Vault) GetWaveLinkAccount() (*WaveLinkAccount, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	if p.WaveLink == nil {
+		return nil, ErrVaultNotFound
+	}
+	cp := *p.WaveLink
+	return &cp, nil
+}
+
+// SetYouTubeClient saves Google OAuth client credentials prior to exchanging the auth code.
+func (v *Vault) SetYouTubeClient(clientID, clientSecret string) error {
+	clientID = strings.TrimSpace(clientID)
+	clientSecret = strings.TrimSpace(clientSecret)
+	if clientID == "" || clientSecret == "" {
+		return fmt.Errorf("client_id and client_secret are required")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if p.YouTube == nil {
+		p.YouTube = &YouTubeOAuth{}
+	}
+	p.YouTube.ClientID = clientID
+	p.YouTube.ClientSecret = clientSecret
+	return v.saveLocked(p, key)
+}
+
+// SetYouTubeRefreshToken saves the obtained OAuth refresh token and channel label.
+func (v *Vault) SetYouTubeRefreshToken(refreshToken, accountLabel string) error {
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return fmt.Errorf("refresh_token is required")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if p.YouTube == nil || p.YouTube.ClientID == "" || p.YouTube.ClientSecret == "" {
+		return fmt.Errorf("youtube oauth client not configured")
+	}
+	p.YouTube.RefreshToken = refreshToken
+	p.YouTube.AccountLabel = strings.TrimSpace(accountLabel)
+	p.YouTube.ConnectedAt = v.nowFunc().UTC().Format(time.RFC3339)
+	return v.saveLocked(p, key)
+}
+
+// GetYouTubeOAuth retrieves saved YouTube OAuth settings.
+func (v *Vault) GetYouTubeOAuth() (*YouTubeOAuth, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	if p.YouTube == nil {
+		return nil, ErrVaultNotFound
+	}
+	cp := *p.YouTube
+	return &cp, nil
+}
+
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-vault-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
