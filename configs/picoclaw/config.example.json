@@ -111,6 +111,20 @@
             "SQLITE_PATH": "/opt/harness-agent/data/webhook-bridge.db",
             "FXZ_MEMORY_DIR": "/opt/harness-agent/data/picoclaw-workspace/memory"
           }
+        },
+        "ecosystem": {
+          "enabled": true,
+          "command": "/opt/harness-agent/current/bin/mcp-ecosystem",
+          "args": [],
+          "env": {
+            "SQLITE_PATH": "/opt/harness-agent/data/webhook-bridge.db",
+            "FXZ_VAULT_DIR": "/opt/harness-agent/secrets",
+            "HSCC_DB_PATH": "/home/stephen/nodepilot/data/hscc.db",
+            "NINEROUTER_BASE_URL": "http://127.0.0.1:20128",
+            "NINEROUTER_ENV_FILE": "/opt/harness-agent/config/9router.env",
+            "FXZ_OWNER_DISCORD_ID": "REPLACE_WITH_YOUR_DISCORD_USER_ID",
+            "DISCORD_WAVELINK_CHANNEL_ID": "REPLACE_WITH_WAVELINK_CHANNEL_ID"
+          }
         }
       }
     }

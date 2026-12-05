@@ -35,8 +35,13 @@ func NewDiscordNotifier(webhookURL, botToken, channelID string, httpClient *http
 	}
 }
 
-// SendAlert posts a concise message capped to Discord's 2000-char limit.
+// SendAlert posts a concise message capped to Discord's 2000-char limit to the default channel/webhook.
 func (d *DiscordNotifier) SendAlert(ctx context.Context, message string) error {
+	return d.SendToChannel(ctx, d.channelID, message)
+}
+
+// SendToChannel posts a capped message directly to targetChannelID (falling back to webhookURL if no botToken).
+func (d *DiscordNotifier) SendToChannel(ctx context.Context, targetChannelID, message string) error {
 	content := textutil.TruncateUTF8(message, 1950)
 	payload, err := json.Marshal(map[string]string{"content": content})
 	if err != nil {
@@ -46,13 +51,16 @@ func (d *DiscordNotifier) SendAlert(ctx context.Context, message string) error {
 	var endpoint string
 	var authHeader string
 	switch {
+	case d.botToken != "" && strings.TrimSpace(targetChannelID) != "":
+		endpoint = fmt.Sprintf("https://discord.com/api/v10/channels/%s/messages", strings.TrimSpace(targetChannelID))
+		authHeader = "Bot " + d.botToken
 	case d.webhookURL != "":
 		endpoint = d.webhookURL
 	case d.botToken != "" && d.channelID != "":
 		endpoint = fmt.Sprintf("https://discord.com/api/v10/channels/%s/messages", d.channelID)
 		authHeader = "Bot " + d.botToken
 	default:
-		return errors.New("neither DISCORD_PR_WEBHOOK_URL nor DISCORD_BOT_TOKEN+DISCORD_NOTIFY_CHANNEL_ID is set")
+		return errors.New("neither DISCORD_PR_WEBHOOK_URL nor DISCORD_BOT_TOKEN+channelID is set")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))

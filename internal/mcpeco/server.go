@@ -1,0 +1,637 @@
+package mcpeco
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/tranducanh3103/harness-agent/internal/mcpproto"
+	"github.com/tranducanh3103/harness-agent/internal/pkg/version"
+	"github.com/tranducanh3103/harness-agent/internal/store"
+	"github.com/tranducanh3103/harness-agent/internal/vault"
+)
+
+// RegisterTools registers all 19 ecosystem, WaveLink/YouTube, MemoStack, NodePilot, and 9Router quota MCP tools.
+func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger *slog.Logger) {
+	memo := NewMemoClient(v)
+	wl := NewWaveLinkClient(v)
+	yt := NewYouTubeClient(v)
+	np := NewNodePilotClient(v, st, os.Getenv("HSCC_DB_PATH"), os.Getenv("FXZ_OWNER_DISCORD_ID"))
+	nr := NewNineRouterClient(os.Getenv("NINEROUTER_BASE_URL"), os.Getenv("NINEROUTER_ENV_FILE"))
+
+	// --- MemoStack (5 tools) ---
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_list_accounts",
+		Description: "List connected MemoStack account aliases (passwords never exposed).",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(_ context.Context, _ json.RawMessage) (string, error) {
+			accs, err := v.ListMemoAccountsSafe()
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"web_url": MemoStackFrontendURL, "accounts": accs})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_list_notes",
+		Description: "List MemoStack notes (sensitive passwords/keys automatically masked with link to web app).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string", "description": "Optional account alias/email."},
+				"query":   map[string]any{"type": "string"},
+				"tag":     map[string]any{"type": "string"},
+				"limit":   map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string `json:"account"`
+				Query   string `json:"query"`
+				Tag     string `json:"tag"`
+				Limit   int    `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &in)
+			notes, alias, err := memo.ListNotes(ctx, in.Account, in.Query, in.Tag, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "web_url": MemoStackFrontendURL, "count": len(notes), "notes": notes})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_search_notes",
+		Description: "Search MemoStack notes using semantic AI search or keyword search (sensitive secrets auto-masked).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"query"},
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string"},
+				"query":   map[string]any{"type": "string"},
+				"mode":    map[string]any{"type": "string", "description": "semantic (default) or keyword."},
+				"limit":   map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string `json:"account"`
+				Query   string `json:"query"`
+				Mode    string `json:"mode"`
+				Limit   int    `json:"limit"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if in.Mode == "" {
+				in.Mode = "semantic"
+			}
+			notes, alias, err := memo.SearchNotes(ctx, in.Account, in.Query, in.Mode, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "mode": in.Mode, "count": len(notes), "notes": notes})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_get_note",
+		Description: "Read a specific MemoStack note by ID (automatically hides passwords/tokens and provides web link).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"id"},
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string"},
+				"id":      map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string `json:"account"`
+				ID      string `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			note, alias, err := memo.GetNote(ctx, in.Account, in.ID)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "note": note})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_create_note",
+		Description: "Create a new note directly in MemoStack from Discord.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"title", "content"},
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string"},
+				"title":   map[string]any{"type": "string"},
+				"content": map[string]any{"type": "string"},
+				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string   `json:"account"`
+				Title   string   `json:"title"`
+				Content string   `json:"content"`
+				Tags    []string `json:"tags"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			note, alias, err := memo.CreateNote(ctx, in.Account, in.Title, in.Content, in.Tags)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "created": true, "note": note})
+		},
+	})
+
+	// --- YouTube + WaveLink (8 tools) ---
+	srv.Register(mcpproto.Tool{
+		Name:        "yt_list_my_playlists",
+		Description: "List public, unlisted, and private playlists from the connected YouTube OAuth account.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"limit": map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Limit int `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &in)
+			pls, err := yt.ListMyPlaylists(ctx, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"count": len(pls), "playlists": pls})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "yt_watch_playlist",
+		Description: "Add a YouTube playlist (URL or ID) to automatic watching for WaveLink auto-import.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"playlist"},
+			"properties": map[string]any{
+				"playlist":          map[string]any{"type": "string", "description": "YouTube playlist URL or PL... ID."},
+				"title":             map[string]any{"type": "string"},
+				"notify_channel_id": map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Playlist        string `json:"playlist"`
+				Title           string `json:"title"`
+				NotifyChannelID string `json:"notify_channel_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if in.NotifyChannelID == "" {
+				in.NotifyChannelID = os.Getenv("DISCORD_WAVELINK_CHANNEL_ID")
+			}
+			normID, err := store.NormalizePlaylistID(in.Playlist)
+			if err != nil {
+				return "", err
+			}
+			if in.Title == "" {
+				if feedTitle, _, err := yt.FetchPlaylistItems(ctx, normID, 1); err == nil && feedTitle != "" {
+					in.Title = feedTitle
+				}
+			}
+			pid, err := st.WatchPlaylist(ctx, normID, in.Title, in.NotifyChannelID)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"watching": true, "playlist_id": pid, "title": in.Title})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "yt_unwatch_playlist",
+		Description: "Stop watching a YouTube playlist for WaveLink auto-import.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"playlist"},
+			"properties": map[string]any{
+				"playlist": map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Playlist string `json:"playlist"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			pid, removed, err := st.UnwatchPlaylist(ctx, in.Playlist)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"playlist_id": pid, "removed": removed})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "yt_list_watched",
+		Description: "List watched YouTube playlists and recently auto-imported videos in WaveLink.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
+			pls, err := st.ListWatchedPlaylists(ctx)
+			if err != nil {
+				return "", err
+			}
+			vids, err := st.ListRecentImportedVideos(ctx, 15)
+			if err != nil {
+				return "", err
+			}
+			ytConnected := false
+			ytLabel := ""
+			if ytCfg, err := v.GetYouTubeOAuth(); err == nil && ytCfg.RefreshToken != "" {
+				ytConnected = true
+				ytLabel = ytCfg.AccountLabel
+			}
+			return marshalJSON(map[string]any{
+				"youtube_oauth_connected": ytConnected,
+				"youtube_account":         ytLabel,
+				"watched_playlists":       pls,
+				"recent_imports":          vids,
+			})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "yt_sync_now",
+		Description: "Immediately scan watched YouTube playlists and import any new videos into WaveLink.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"playlist": map[string]any{"type": "string", "description": "Optional single playlist ID/URL; empty syncs all watched."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Playlist string `json:"playlist"`
+			}
+			_ = json.Unmarshal(raw, &in)
+			results, err := SyncYouTubePlaylists(ctx, st, yt, wl, in.Playlist, 5)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"imported_count": len(results), "results": results, "wavelink_web": WaveLinkFrontendURL})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "wl_list_audios",
+		Description: "List audios stored in WaveLink Audio App.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"search": map[string]any{"type": "string"},
+				"limit":  map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Search string `json:"search"`
+				Limit  int    `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &in)
+			data, err := wl.ListAudios(ctx, in.Search, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			return string(data), nil
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "wl_import_youtube",
+		Description: "Import a specific YouTube video URL directly into WaveLink.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"url"},
+			"properties": map[string]any{
+				"url":         map[string]any{"type": "string"},
+				"category_id": map[string]any{"type": "integer"},
+				"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				URL        string   `json:"url"`
+				CategoryID uint     `json:"category_id"`
+				Tags       []string `json:"tags"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			res, err := wl.ImportYouTube(ctx, in.URL, in.CategoryID, in.Tags)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(res)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "wl_get_stats",
+		Description: "Get WaveLink library statistics (audios, episodes, users, categories).",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
+			data, err := wl.GetStats(ctx)
+			if err != nil {
+				return "", err
+			}
+			return string(data), nil
+		},
+	})
+
+	// --- NodePilot + VPS Control (6 tools) ---
+	srv.Register(mcpproto.Tool{
+		Name:        "np_overview",
+		Description: "Get live NodePilot overview: Root session unlock state, systemd services, Docker containers/images, managed targets, and Cloudflare tunnel URLs.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
+			ov, err := np.Overview(ctx)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(ov)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "np_metrics_history",
+		Description: "Get historical CPU/RAM/Disk metric samples recorded by NodePilot hscc.db.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"limit": map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Limit int `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &in)
+			hist, err := np.MetricsHistory(ctx, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(hist)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "np_audit_and_boot_history",
+		Description: "Get NodePilot audit_events, task_executions, and VPS power-recovery/boot_events history.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"limit": map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Limit int `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &in)
+			data, err := np.AuditAndBootHistory(ctx, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(data)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "np_service_logs",
+		Description: "Read recent log lines for an allowlisted systemd unit or Docker container.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"target"},
+			"properties": map[string]any{
+				"target": map[string]any{"type": "string"},
+				"lines":  map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Target string `json:"target"`
+				Lines  int    `json:"lines"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			logs, err := np.ServiceLogs(ctx, in.Target, in.Lines)
+			if err != nil {
+				return "", err
+			}
+			return logs, nil
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "vps_control_service",
+		Description: "ROOT-GATED: start, stop, or restart an allowlisted systemd service or Docker container (requires active 30-day PIN session or 6-digit pin).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"kind", "target", "action"},
+			"properties": map[string]any{
+				"kind":   map[string]any{"type": "string", "description": "systemd or docker"},
+				"target": map[string]any{"type": "string"},
+				"action": map[string]any{"type": "string", "description": "start, stop, or restart"},
+				"pin":    map[string]any{"type": "string", "description": "Optional 6-digit Root PIN if session is not unlocked."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Kind   string `json:"kind"`
+				Target string `json:"target"`
+				Action string `json:"action"`
+				PIN    string `json:"pin"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			res, err := np.ControlService(ctx, "", in.PIN, in.Kind, in.Target, in.Action)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(res)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "vps_control_stack",
+		Description: "ROOT-GATED: start, restart, or redeploy an entire VPS project stack (memostack, wavelink, nodepilot, tunnels, all) after power loss (requires active 30-day PIN session or 6-digit pin).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"stack", "action"},
+			"properties": map[string]any{
+				"stack":  map[string]any{"type": "string", "description": "memostack, wavelink, nodepilot, tunnels, or all"},
+				"action": map[string]any{"type": "string", "description": "start, restart, or redeploy (wavelink)"},
+				"pin":    map[string]any{"type": "string", "description": "Optional 6-digit Root PIN if session is not unlocked."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Stack  string `json:"stack"`
+				Action string `json:"action"`
+				PIN    string `json:"pin"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			res, err := np.ControlStack(ctx, "", in.PIN, in.Stack, in.Action)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(res)
+		},
+	})
+
+	// --- 9Router Quota (1 tool) ---
+	srv.Register(mcpproto.Tool{
+		Name:        "router_get_quota",
+		Description: "Check live remaining quota percentages and status tier (ok/yellow/red) for 9Router AI providers (e.g., Antigravity gemini-4-hydrogen).",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
+			items, err := nr.FetchAllQuotas(ctx)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"count": len(items), "quotas": items})
+		},
+	})
+
+	_ = logger
+}
+
+// SyncResult describes a single newly discovered and WaveLink-imported video.
+type SyncResult struct {
+	PlaylistID      string `json:"playlist_id"`
+	PlaylistTitle   string `json:"playlist_title"`
+	VideoID         string `json:"video_id"`
+	Title           string `json:"title"`
+	ChannelTitle    string `json:"channel_title"`
+	WaveLinkAudioID int64  `json:"wavelink_audio_id"`
+	Status          string `json:"status"`
+	Error           string `json:"error,omitempty"`
+}
+
+// SyncYouTubePlaylists scans watched playlists (or a single playlistFilter) and imports new videos into WaveLink.
+func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxPerRun int) ([]SyncResult, error) {
+	if maxPerRun <= 0 {
+		maxPerRun = 5
+	}
+	pls, err := st.ListWatchedPlaylists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var filterID string
+	if strings.TrimSpace(playlistFilter) != "" {
+		filterID, _ = store.NormalizePlaylistID(playlistFilter)
+	}
+
+	var results []SyncResult
+	for _, pl := range pls {
+		if !pl.Enabled {
+			continue
+		}
+		if filterID != "" && pl.PlaylistID != filterID {
+			continue
+		}
+		feedTitle, items, err := yt.FetchPlaylistItems(ctx, pl.PlaylistID, 20)
+		if err != nil {
+			continue
+		}
+		plTitle := pl.Title
+		if plTitle == "" {
+			plTitle = feedTitle
+		}
+		for _, item := range items {
+			if len(results) >= maxPerRun {
+				return results, nil
+			}
+			already, err := st.IsVideoImported(ctx, item.VideoID)
+			if err != nil || already {
+				continue
+			}
+
+			// Guard context & WaveLink's 10 req/min rate limit with brief spacing after first import.
+			if len(results) > 0 {
+				select {
+				case <-ctx.Done():
+					return results, ctx.Err()
+				case <-time.After(6 * time.Second):
+				}
+			}
+
+			impRes, impErr := wl.ImportYouTube(ctx, item.URL, 0, []string{"youtube-auto"})
+			rec := store.ImportedVideo{
+				VideoID:      item.VideoID,
+				PlaylistID:   pl.PlaylistID,
+				Title:        item.Title,
+				ChannelTitle: item.ChannelTitle,
+			}
+			sr := SyncResult{
+				PlaylistID:    pl.PlaylistID,
+				PlaylistTitle: plTitle,
+				VideoID:       item.VideoID,
+				Title:         item.Title,
+				ChannelTitle:  item.ChannelTitle,
+			}
+			if impErr != nil {
+				rec.Status = "failed"
+				rec.ErrorMsg = impErr.Error()
+				sr.Status = "failed"
+				sr.Error = impErr.Error()
+			} else if impRes.Duplicate {
+				rec.Status = "duplicate"
+				rec.WaveLinkAudioID = impRes.AudioID
+				sr.Status = "duplicate"
+				sr.WaveLinkAudioID = impRes.AudioID
+			} else {
+				rec.Status = "imported"
+				rec.WaveLinkAudioID = impRes.AudioID
+				sr.Status = "imported"
+				sr.WaveLinkAudioID = impRes.AudioID
+			}
+			_ = st.RecordImportedVideo(ctx, rec)
+			results = append(results, sr)
+		}
+	}
+	return results, nil
+}
+
+// NewServer constructs the configured mcp-ecosystem stdio server.
+func NewServer(st *store.Store, v *vault.Vault, logger *slog.Logger) *mcpproto.Server {
+	srv := mcpproto.NewServer("mcp-ecosystem", version.Version, logger)
+	RegisterTools(srv, st, v, logger)
+	return srv
+}
+
+func marshalJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("marshal ecosystem output: %w", err)
+	}
+	return string(b), nil
+}

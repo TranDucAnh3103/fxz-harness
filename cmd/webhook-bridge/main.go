@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/pkg/version"
 	"github.com/tranducanh3103/harness-agent/internal/store"
+	"github.com/tranducanh3103/harness-agent/internal/vault"
 	"github.com/tranducanh3103/harness-agent/internal/webhook"
 )
 
@@ -24,6 +26,9 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	listenAddr := flag.String("listen", envOr("WEBHOOK_LISTEN_ADDR", "127.0.0.1:8090"), "HTTP listen address (loopback only)")
 	dbPath := flag.String("db", envOr("SQLITE_PATH", "./tmp/webhook-bridge.db"), "SQLite database path")
+	vaultDir := flag.String("vault-dir", envOr("FXZ_VAULT_DIR", "/opt/harness-agent/secrets"), "Encrypted vault directory")
+	announceVer := flag.String("announce-release", "", "Post release notes for tag version (e.g. v0.4.0) to #thong-bao and exit")
+	notesFile := flag.String("notes-file", "", "Optional markdown/text release notes file for --announce-release")
 	flag.Parse()
 
 	if *showVersion {
@@ -42,6 +47,24 @@ func main() {
 	}
 	defer func() { _ = st.Close() }()
 
+	notifier := webhook.NewDiscordNotifier(
+		os.Getenv("DISCORD_PR_WEBHOOK_URL"),
+		os.Getenv("DISCORD_BOT_TOKEN"),
+		os.Getenv("DISCORD_NOTIFY_CHANNEL_ID"),
+		nil,
+	)
+
+	if strings.TrimSpace(*announceVer) != "" {
+		runReleaseAnnounce(ctx, st, notifier, strings.TrimSpace(*announceVer), strings.TrimSpace(*notesFile))
+		return
+	}
+
+	v, err := vault.Open(*vaultDir)
+	if err != nil {
+		logger.Error("failed to open encrypted vault", "error", err)
+		os.Exit(1)
+	}
+
 	if recovered, recErr := st.RecoverStuckWebhooks(ctx); recErr != nil {
 		logger.Warn("failed to recover stuck webhooks", "error", recErr)
 	} else if recovered > 0 {
@@ -50,32 +73,37 @@ func main() {
 
 	gitClient := gitsys.NewGitClient(os.Getenv("GITHUB_TOKEN"), os.Getenv("GITLAB_TOKEN"), nil)
 	llmClient := llm.NewClient(os.Getenv("LLM_BASE_URL"), os.Getenv("LLM_API_KEY"), os.Getenv("LLM_MODEL_FAST"), nil)
-	notifier := webhook.NewDiscordNotifier(
-		os.Getenv("DISCORD_PR_WEBHOOK_URL"),
-		os.Getenv("DISCORD_BOT_TOKEN"),
-		os.Getenv("DISCORD_NOTIFY_CHANNEL_ID"),
-		nil,
-	)
 
 	whSrv := webhook.NewServer(webhook.Config{
-		GitHubSecret: os.Getenv("GITHUB_WEBHOOK_SECRET"),
-		GitLabToken:  os.Getenv("GITLAB_WEBHOOK_TOKEN"),
-		Store:        st,
-		GitClient:    gitClient,
-		LLMClient:    llmClient,
-		Notifier:     notifier,
-		Logger:       logger,
+		GitHubSecret:  os.Getenv("GITHUB_WEBHOOK_SECRET"),
+		GitLabToken:   os.Getenv("GITLAB_WEBHOOK_TOKEN"),
+		InternalToken: os.Getenv("VAULT_INTERNAL_TOKEN"),
+		Store:         st,
+		Vault:         v,
+		GitClient:     gitClient,
+		LLMClient:     llmClient,
+		Notifier:      notifier,
+		Logger:        logger,
 	})
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	whSrv.StartWorkers(workerCtx)
 
-	pollSec := 180
-	if rawPoll := os.Getenv("PR_POLL_INTERVAL_SEC"); rawPoll != "" {
-		if parsed, convErr := strconv.Atoi(rawPoll); convErr == nil && parsed >= 30 {
-			pollSec = parsed
-		}
-	}
+	pollSec := parseIntervalSec("PR_POLL_INTERVAL_SEC", 180, 30)
 	whSrv.StartPRWatcher(workerCtx, time.Duration(pollSec)*time.Second)
+
+	ytPollSec := parseIntervalSec("YT_POLL_INTERVAL_SEC", 300, 60)
+	whSrv.StartYouTubeWatcher(workerCtx, time.Duration(ytPollSec)*time.Second, os.Getenv("DISCORD_WAVELINK_CHANNEL_ID"))
+
+	quotaPollSec := parseIntervalSec("QUOTA_POLL_INTERVAL_SEC", 300, 60)
+	whSrv.StartQuotaWatcher(
+		workerCtx,
+		time.Duration(quotaPollSec)*time.Second,
+		os.Getenv("NINEROUTER_BASE_URL"),
+		os.Getenv("NINEROUTER_ENV_FILE"),
+		os.Getenv("DISCORD_ANNOUNCE_CHANNEL_ID"),
+	)
+
+	whSrv.StartBootReporter(workerCtx, os.Getenv("DISCORD_BOOT_CHANNEL_ID"))
 
 	httpSrv := &http.Server{
 		Addr:              *listenAddr,
@@ -120,4 +148,47 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func parseIntervalSec(envKey string, fallback, minVal int) int {
+	if raw := os.Getenv(envKey); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= minVal {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func runReleaseAnnounce(ctx context.Context, st *store.Store, notifier *webhook.DiscordNotifier, ver, notesFile string) {
+	chID := strings.TrimSpace(os.Getenv("DISCORD_ANNOUNCE_CHANNEL_ID"))
+	if chID == "" {
+		fmt.Fprintln(os.Stderr, "DISCORD_ANNOUNCE_CHANNEL_ID is required")
+		os.Exit(1)
+	}
+	body := fmt.Sprintf("Phiên bản mới **FXZ harness %s** đã được triển khai trên `homeserver310306`.", ver)
+	if notesFile != "" {
+		raw, err := os.ReadFile(notesFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read notes file %s: %v\n", notesFile, err)
+			os.Exit(1)
+		}
+		if strings.TrimSpace(string(raw)) != "" {
+			body = strings.TrimSpace(string(raw))
+		}
+	}
+	claimed, err := st.TryClaimReleaseAnnouncement(ctx, ver)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "claim release %s: %v\n", ver, err)
+		os.Exit(1)
+	}
+	if !claimed {
+		fmt.Printf("Release %s was already announced.\n", ver)
+		return
+	}
+	msg := fmt.Sprintf("**[FXZ harness] Phát hành Phiên bản %s**\n%s", ver, body)
+	if err := notifier.SendToChannel(ctx, chID, msg); err != nil {
+		fmt.Fprintf(os.Stderr, "send release announcement: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Announced release %s to channel %s\n", ver, chID)
 }

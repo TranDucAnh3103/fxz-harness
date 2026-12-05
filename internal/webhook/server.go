@@ -17,6 +17,7 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/pkg/version"
 	"github.com/tranducanh3103/harness-agent/internal/store"
+	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
 const (
@@ -28,14 +29,16 @@ const (
 
 // Server hosts GitHub/GitLab webhook endpoints and local /healthz + /metrics.
 type Server struct {
-	githubSecret string
-	gitlabToken  string
-	store        *store.Store
-	gitClient    *gitsys.GitClient
-	llmClient    *llm.Client
-	notifier     *DiscordNotifier
-	logger       *slog.Logger
-	startedAt    time.Time
+	githubSecret  string
+	gitlabToken   string
+	internalToken string
+	store         *store.Store
+	vault         *vault.Vault
+	gitClient     *gitsys.GitClient
+	llmClient     *llm.Client
+	notifier      *DiscordNotifier
+	logger        *slog.Logger
+	startedAt     time.Time
 
 	jobs        chan PREvent
 	stopFlusher chan struct{}
@@ -49,13 +52,15 @@ type Server struct {
 
 // Config configures the webhook HTTP server.
 type Config struct {
-	GitHubSecret string
-	GitLabToken  string
-	Store        *store.Store
-	GitClient    *gitsys.GitClient
-	LLMClient    *llm.Client
-	Notifier     *DiscordNotifier
-	Logger       *slog.Logger
+	GitHubSecret  string
+	GitLabToken   string
+	InternalToken string
+	Store         *store.Store
+	Vault         *vault.Vault
+	GitClient     *gitsys.GitClient
+	LLMClient     *llm.Client
+	Notifier      *DiscordNotifier
+	Logger        *slog.Logger
 }
 
 // NewServer creates a webhook server with a bounded 2-worker processing pool.
@@ -64,16 +69,18 @@ func NewServer(cfg Config) *Server {
 		cfg.Logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 	return &Server{
-		githubSecret: cfg.GitHubSecret,
-		gitlabToken:  cfg.GitLabToken,
-		store:        cfg.Store,
-		gitClient:    cfg.GitClient,
-		llmClient:    cfg.LLMClient,
-		notifier:     cfg.Notifier,
-		logger:       cfg.Logger,
-		startedAt:    time.Now(),
-		jobs:         make(chan PREvent, queueCapacity),
-		stopFlusher:  make(chan struct{}),
+		githubSecret:  cfg.GitHubSecret,
+		gitlabToken:   cfg.GitLabToken,
+		internalToken: cfg.InternalToken,
+		store:         cfg.Store,
+		vault:         cfg.Vault,
+		gitClient:     cfg.GitClient,
+		llmClient:     cfg.LLMClient,
+		notifier:      cfg.Notifier,
+		logger:        cfg.Logger,
+		startedAt:     time.Now(),
+		jobs:          make(chan PREvent, queueCapacity),
+		stopFlusher:   make(chan struct{}),
 	}
 }
 
@@ -114,6 +121,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /webhooks/gitlab", s.handleGitLab)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.registerVaultRoutes(mux)
 	return mux
 }
 
