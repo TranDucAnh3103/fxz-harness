@@ -3,12 +3,17 @@ package mcpeco
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -128,6 +133,106 @@ func (c *MemoClient) Authenticate(ctx context.Context, baseURL, email, password 
 	return tok, nil
 }
 
+// MemoStackUser describes a MemoStack user found in MongoDB.
+type MemoStackUser struct {
+	Found     bool   `json:"found"`
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	Username  string `json:"username"`
+	Status    string `json:"status"`
+	HasGoogle bool   `json:"has_google"`
+}
+
+// ReadEnvFileValue reads KEY=VALUE from a dotenv file safely.
+func ReadEnvFileValue(envFile, key string) (string, error) {
+	raw, err := os.ReadFile(envFile)
+	if err != nil {
+		return "", fmt.Errorf("read env file %s: %w", envFile, err)
+	}
+	prefix := key + "="
+	for _, line := range strings.Split(string(raw), "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" || strings.HasPrefix(s, "#") {
+			continue
+		}
+		if strings.HasPrefix(s, prefix) {
+			val := strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			val = strings.Trim(val, `"'`)
+			if val != "" {
+				return val, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%s not found in %s", key, envFile)
+}
+
+// SignMemoStackJWT creates a standard HS256 JWT matching MemoStack's jwt.sign({ id }, jwtSecret).
+func SignMemoStackJWT(userID, jwtSecret string, ttl time.Duration) (string, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" || jwtSecret == "" {
+		return "", errors.New("user_id and jwt_secret are required")
+	}
+	if ttl <= 0 {
+		ttl = 30 * time.Minute
+	}
+	now := time.Now().Unix()
+	headerB, _ := json.Marshal(map[string]string{"alg": "HS256", "typ": "JWT"})
+	payloadB, _ := json.Marshal(map[string]any{"id": userID, "iat": now, "exp": now + int64(ttl.Seconds())})
+	unsigned := base64.RawURLEncoding.EncodeToString(headerB) + "." + base64.RawURLEncoding.EncodeToString(payloadB)
+	mac := hmac.New(sha256.New, []byte(jwtSecret))
+	mac.Write([]byte(unsigned))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return unsigned + "." + sig, nil
+}
+
+// LookupMemoStackUserByEmail queries MemoStack MongoDB inside memostack-api container without password.
+func LookupMemoStackUserByEmail(ctx context.Context, email string) (MemoStackUser, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || !strings.Contains(email, "@") {
+		return MemoStackUser{}, errors.New("email hợp lệ là bắt buộc")
+	}
+	script := `const mongoose=require("mongoose");const User=require("./src/models/User");mongoose.connect(process.env.MONGO_URI).then(async()=>{const e=(process.argv[1]||"").trim().toLowerCase();const u=await User.findOne({email:e},{email:1,username:1,status:1,googleId:1}).lean();if(!u){console.log(JSON.stringify({found:false}));process.exit(0);}console.log(JSON.stringify({found:true,id:String(u._id),email:u.email,username:u.username||"",status:u.status||"",has_google:Boolean(u.googleId)}));process.exit(0);}).catch(err=>{console.error(err.message);process.exit(1);});`
+	cmdCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cmdCtx, "docker", "exec", "memostack-api", "node", "-e", script, email).CombinedOutput()
+	if err != nil {
+		return MemoStackUser{}, fmt.Errorf("tra cứu MemoStack DB thất bại: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	var u MemoStackUser
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "{") {
+			if err := json.Unmarshal([]byte(line), &u); err == nil {
+				return u, nil
+			}
+		}
+	}
+	return MemoStackUser{}, fmt.Errorf("không đọc được phản hồi từ MemoStack DB: %s", strings.TrimSpace(string(out)))
+}
+
+// VerifyTokenMe calls GET /api/auth/me with token to verify MemoStack accepts it live.
+func VerifyTokenMe(ctx context.Context, baseURL, token string) (string, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:8088"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/auth/me", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("memostack /api/auth/me HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
 func (c *MemoClient) authFor(ctx context.Context, accountSelector string) (token string, baseURL string, alias string, err error) {
 	acc, err := c.vault.GetMemoAccount(accountSelector)
 	if err != nil {
@@ -139,9 +244,25 @@ func (c *MemoClient) authFor(ctx context.Context, accountSelector string) (token
 	if ok && time.Now().Before(cached.expires) {
 		return cached.token, cached.baseURL, acc.Alias, nil
 	}
-	tok, err := c.Authenticate(ctx, acc.BaseURL, acc.Email, acc.Password)
-	if err != nil {
-		return "", "", "", err
+	var tok string
+	if acc.AuthMode == "local_jwt" || (acc.Password == "" && acc.UserID != "") {
+		envFile := strings.TrimSpace(os.Getenv("MEMOSTACK_ENV_FILE"))
+		if envFile == "" {
+			envFile = "/home/stephen/memostack/.env"
+		}
+		jwtSecret, err := ReadEnvFileValue(envFile, "JWT_SECRET")
+		if err != nil {
+			return "", "", "", err
+		}
+		tok, err = SignMemoStackJWT(acc.UserID, jwtSecret, 20*time.Minute)
+		if err != nil {
+			return "", "", "", err
+		}
+	} else {
+		tok, err = c.Authenticate(ctx, acc.BaseURL, acc.Email, acc.Password)
+		if err != nil {
+			return "", "", "", err
+		}
 	}
 	c.mu.Lock()
 	c.tokens[acc.Alias] = cachedJWT{token: tok, baseURL: acc.BaseURL, expires: time.Now().Add(12 * time.Minute)}

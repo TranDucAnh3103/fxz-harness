@@ -107,9 +107,16 @@ func TestVaultAccountsPersistence(t *testing.T) {
 	if err := v.UpsertMemoAccount("work", "b@example.com", "pw2", "http://127.0.0.1:8088", false); err != nil {
 		t.Fatalf("memo 2: %v", err)
 	}
+	if err := v.UpsertMemoAccountLocalJWT("google-main", "g@example.com", "6ae6b59a275ea1bd25f24a30", "http://127.0.0.1:8088", true); err != nil {
+		t.Fatalf("memo local_jwt: %v", err)
+	}
+	gAcc, err := v.GetMemoAccount("google-main")
+	if err != nil || gAcc.AuthMode != "local_jwt" || gAcc.UserID != "6ae6b59a275ea1bd25f24a30" || gAcc.Password != "" {
+		t.Fatalf("unexpected local_jwt account: %+v err=%v", gAcc, err)
+	}
 	list, err := v.ListMemoAccountsSafe()
-	if err != nil || len(list) != 2 {
-		t.Fatalf("expected 2 safe accounts, got %d err=%v", len(list), err)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("expected 3 safe accounts, got %d err=%v", len(list), err)
 	}
 	acc, err := v.GetMemoAccount("work")
 	if err != nil || acc.Password != "pw2" {

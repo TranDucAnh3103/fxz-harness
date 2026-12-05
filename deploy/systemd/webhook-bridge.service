@@ -1,7 +1,7 @@
 [Unit]
 Description=Harness Webhook Bridge (GitHub/GitLab PR -> 9Router -> Discord)
-After=network-online.target 9router.service
-Wants=network-online.target
+After=network-online.target tailscaled.service 9router.service
+Wants=network-online.target tailscaled.service
 
 [Service]
 Type=simple

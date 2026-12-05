@@ -2,9 +2,14 @@ package mcpeco
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
@@ -96,5 +101,33 @@ func TestNodePilotPINRequiredWithoutSession(t *testing.T) {
 	}
 	if _, err := np.ControlStack(context.Background(), "owner1", "", "memostack", "start"); err == nil {
 		t.Fatal("expected ControlStack to fail without active PIN or session")
+	}
+}
+
+func TestSignMemoStackJWT(t *testing.T) {
+	tok, err := SignMemoStackJWT("6ae6b59a275ea1bd25f24a30", "super-secret-jwt-key", 15*time.Minute)
+	if err != nil {
+		t.Fatalf("SignMemoStackJWT: %v", err)
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatalf("expected 3 JWT segments, got %d", len(parts))
+	}
+	mac := hmac.New(sha256.New, []byte("super-secret-jwt-key"))
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	expectedSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if parts[2] != expectedSig {
+		t.Fatalf("JWT signature mismatch: got %s want %s", parts[2], expectedSig)
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		t.Fatalf("unmarshal claims: %v", err)
+	}
+	if claims["id"] != "6ae6b59a275ea1bd25f24a30" {
+		t.Fatalf("unexpected user id claim: %+v", claims)
 	}
 }

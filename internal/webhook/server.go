@@ -39,6 +39,7 @@ type Server struct {
 	notifier      *DiscordNotifier
 	logger        *slog.Logger
 	startedAt     time.Time
+	linkPortal    *LinkPortal
 
 	jobs        chan PREvent
 	stopFlusher chan struct{}
@@ -68,7 +69,7 @@ func NewServer(cfg Config) *Server {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
-	return &Server{
+	s := &Server{
 		githubSecret:  cfg.GitHubSecret,
 		gitlabToken:   cfg.GitLabToken,
 		internalToken: cfg.InternalToken,
@@ -82,6 +83,13 @@ func NewServer(cfg Config) *Server {
 		jobs:          make(chan PREvent, queueCapacity),
 		stopFlusher:   make(chan struct{}),
 	}
+	s.linkPortal = NewLinkPortal(s)
+	return s
+}
+
+// LinkPortalHandler returns the HTTP handler for the one-time Tailscale link portal.
+func (s *Server) LinkPortalHandler() http.Handler {
+	return s.linkPortal.Handler()
 }
 
 // StartWorkers launches bounded background workers and the outbox retry flusher.

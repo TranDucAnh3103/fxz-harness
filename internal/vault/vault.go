@@ -44,11 +44,13 @@ type RootPINConfig struct {
 	UpdatedAt      string            `json:"updated_at,omitempty"`
 }
 
-// MemoAccount stores encrypted MemoStack credentials.
+// MemoAccount stores encrypted MemoStack credentials or passwordless local_jwt binding.
 type MemoAccount struct {
 	Alias     string `json:"alias"`
 	Email     string `json:"email"`
-	Password  string `json:"password"`
+	Password  string `json:"password,omitempty"`
+	UserID    string `json:"user_id,omitempty"`
+	AuthMode  string `json:"auth_mode,omitempty"` // "password" (default) or "local_jwt"
 	BaseURL   string `json:"base_url"`
 	IsDefault bool   `json:"is_default"`
 	AddedAt   string `json:"added_at"`
@@ -58,6 +60,7 @@ type MemoAccount struct {
 type MemoAccountInfo struct {
 	Alias     string `json:"alias"`
 	Email     string `json:"email"`
+	AuthMode  string `json:"auth_mode,omitempty"`
 	BaseURL   string `json:"base_url"`
 	IsDefault bool   `json:"is_default"`
 	AddedAt   string `json:"added_at"`
@@ -438,19 +441,46 @@ func (v *Vault) RootSessionExpiry(userID string) (time.Time, bool, error) {
 	return exp, true, nil
 }
 
-// UpsertMemoAccount stores or updates a MemoStack account in the encrypted vault.
+// UpsertMemoAccount stores or updates a password-authenticated MemoStack account in the encrypted vault.
 func (v *Vault) UpsertMemoAccount(alias, email, password, baseURL string, makeDefault bool) error {
-	alias = strings.TrimSpace(alias)
-	email = strings.TrimSpace(email)
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:8088"
+	return v.upsertMemoAccountRecord(MemoAccount{
+		Alias:    alias,
+		Email:    email,
+		Password: password,
+		AuthMode: "password",
+		BaseURL:  baseURL,
+	}, makeDefault, true)
+}
+
+// UpsertMemoAccountLocalJWT binds a Google/passwordless MemoStack account using its verified Mongo user ID.
+func (v *Vault) UpsertMemoAccountLocalJWT(alias, email, userID, baseURL string, makeDefault bool) error {
+	if strings.TrimSpace(userID) == "" {
+		return fmt.Errorf("user_id is required for local_jwt account")
 	}
-	if alias == "" {
-		alias = email
+	return v.upsertMemoAccountRecord(MemoAccount{
+		Alias:    alias,
+		Email:    email,
+		UserID:   strings.TrimSpace(userID),
+		AuthMode: "local_jwt",
+		BaseURL:  baseURL,
+	}, makeDefault, false)
+}
+
+func (v *Vault) upsertMemoAccountRecord(rec MemoAccount, makeDefault, requirePassword bool) error {
+	rec.Alias = strings.TrimSpace(rec.Alias)
+	rec.Email = strings.TrimSpace(rec.Email)
+	rec.BaseURL = strings.TrimRight(strings.TrimSpace(rec.BaseURL), "/")
+	if rec.BaseURL == "" {
+		rec.BaseURL = "http://127.0.0.1:8088"
 	}
-	if alias == "" || email == "" || password == "" {
-		return fmt.Errorf("alias, email, and password are required")
+	if rec.Alias == "" {
+		rec.Alias = rec.Email
+	}
+	if rec.Alias == "" || rec.Email == "" {
+		return fmt.Errorf("alias and email are required")
+	}
+	if requirePassword && rec.Password == "" {
+		return fmt.Errorf("password is required")
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -467,13 +497,17 @@ func (v *Vault) UpsertMemoAccount(alias, email, password, baseURL string, makeDe
 		}
 	}
 	nowStr := v.nowFunc().UTC().Format(time.RFC3339)
+	rec.AddedAt = nowStr
+	rec.IsDefault = makeDefault
 	found := false
 	for i := range p.Memo {
-		if strings.EqualFold(p.Memo[i].Alias, alias) || strings.EqualFold(p.Memo[i].Email, email) {
-			p.Memo[i].Alias = alias
-			p.Memo[i].Email = email
-			p.Memo[i].Password = password
-			p.Memo[i].BaseURL = baseURL
+		if strings.EqualFold(p.Memo[i].Alias, rec.Alias) || strings.EqualFold(p.Memo[i].Email, rec.Email) {
+			p.Memo[i].Alias = rec.Alias
+			p.Memo[i].Email = rec.Email
+			p.Memo[i].Password = rec.Password
+			p.Memo[i].UserID = rec.UserID
+			p.Memo[i].AuthMode = rec.AuthMode
+			p.Memo[i].BaseURL = rec.BaseURL
 			if makeDefault {
 				p.Memo[i].IsDefault = true
 			}
@@ -483,14 +517,7 @@ func (v *Vault) UpsertMemoAccount(alias, email, password, baseURL string, makeDe
 		}
 	}
 	if !found {
-		p.Memo = append(p.Memo, MemoAccount{
-			Alias:     alias,
-			Email:     email,
-			Password:  password,
-			BaseURL:   baseURL,
-			IsDefault: makeDefault,
-			AddedAt:   nowStr,
-		})
+		p.Memo = append(p.Memo, rec)
 	}
 	return v.saveLocked(p, key)
 }
@@ -533,9 +560,14 @@ func (v *Vault) ListMemoAccountsSafe() ([]MemoAccountInfo, error) {
 	}
 	out := make([]MemoAccountInfo, 0, len(p.Memo))
 	for _, a := range p.Memo {
+		mode := a.AuthMode
+		if mode == "" {
+			mode = "password"
+		}
 		out = append(out, MemoAccountInfo{
 			Alias:     a.Alias,
 			Email:     a.Email,
+			AuthMode:  mode,
 			BaseURL:   a.BaseURL,
 			IsDefault: a.IsDefault,
 			AddedAt:   a.AddedAt,
