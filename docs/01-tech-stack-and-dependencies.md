@@ -50,34 +50,32 @@ Nguyên tắc chọn thư viện: **Ưu tiên Standard Library (`stdlib`)**, ch�
 
 ---
 
-## 4. Phân bổ ngân sách bộ nhớ (Memory Budget < 100 MiB)
+## 4. Phân bổ ngân sách bộ nhớ (Hybrid Stack: `9router-go` + `picoclaw` + 1–2 MCP)
 
-Để toàn bộ hệ thống chạy ổn định 24/7 trên máy 3.51 GiB RAM (đang chạy song song MySQL, MongoDB 4.4, WaveLink, MemoStack, NodePilot) mà không kích hoạt Swap thrashing, ngân sách RSS được phân bổ như sau:
+Để toàn bộ hệ thống chạy ổn định 24/7 trên máy 3.51 GiB RAM (đang chạy song song MySQL, MongoDB 4.4, WaveLink, MemoStack, NodePilot) mà không kích hoạt Swap thrashing, các thành phần được kiểm soát như sau:
 
-| Tiến trình | Vai trò | Mục tiêu RSS bình thường | Giới hạn trần (`GOMEMLIMIT`) | Ghi chú tối ưu |
+| Tiến trình | Nguồn / Vai trò | Trạng thái mặc định | Mục tiêu RSS | Giới hạn `systemd` (`MemoryMax`) |
 | :--- | :--- | :--- | :--- | :--- |
-| `harness-agent` | Điều phối trung tâm, Discord WS, Webhook HTTP, Cron, SQLite, ReAct | `30 – 42 MiB` | `55 MiB` | Tắt `mmap` của SQLite (`mmap_size=0`), giới hạn queue webhook & buffer đọc HTTP body `<= 1 MiB`. |
-| `mcp-jira` | Child process `stdio`, gọi Jira REST API & lọc JSON | `10 – 14 MiB` | `15 MiB` | Decode JSON kiểu streaming/struct chọn lọc thay vì `map[string]any` toàn bộ response lớn. |
-| `mcp-lark` | Child process `stdio`, quản lý `tenant_access_token` & Lark API | `10 – 14 MiB` | `15 MiB` | Chỉ cache token trong RAM và danh sách lịch/task hiện tại ngắn hạn (hoặc không cache). |
-| `mcp-git-sys` | Child process `stdio`, lấy PR diff (GitHub/GitLab) & thông số host | `10 – 14 MiB` | `15 MiB` | Cắt bớt diff vượt ngưỡng ngay khi đọc stream từ API, không nạp cả patch khổng lồ vào RAM. |
-| **Tổng cộng** | **4 tiến trình chạy đồng thời** | **`~60 – 84 MiB`** | **`100 MiB`** | `systemd` đặt `MemoryHigh=95M`, `MemoryMax=128M` (an toàn). |
+| `9router-go` | `fork-persional/9router-go` (LLM Gateway `:20128`) | **Bật** | `40 – 55 MiB` | `100 MiB` (`GOMEMLIMIT=60MiB`) |
+| `picoclaw` | `fork-persional/picoclaw` (Discord Bot + ReAct + Cron) | **Bật** | `15 – 25 MiB` | `90 MiB` (`GOMEMLIMIT=40MiB`) |
+| `mcp-*` (tối đa 1–2 con) | Child process `stdio` (`mcp-jira`, `mcp-lark`, `mcp-git-sys`) | **Tắt hết mặc định** | `10 – 25 MiB` (1–2 con) | Nằm trong cgroup của `picoclaw` |
+| `webhook-bridge` | `fxz-harness` (GitHub/GitLab Webhook `:8090` + SQLite) | **Tắt mặc định** | `12 – 18 MiB` (khi bật) | `40 MiB` (`GOMEMLIMIT=20MiB`) |
+| **Tổng thực tế** | **Mặc định (Core) / Khi bật 1–2 MCP + Webhook** | — | **`~60 – 80 MiB` / `~85 – 120 MiB`** | Tối đa không vượt quá `230 MiB` |
 
-### Chiến lược giữ RAM dưới 100 MiB
-1. **Không giữ lịch sử hội thoại vô hạn trong RAM:** Mọi lịch sử Discord lưu trong SQLite, mỗi lần gọi LLM chỉ query `N` tin nhắn gần nhất (ví dụ 8–10 lượt).
-2. **Pre-filtering ngay khi parse HTTP Response trong MCP:** Định nghĩa Go `struct` chỉ chứa đúng các trường cần thiết (ví dụ `Key`, `Summary`, `Status.Name`, `Priority.Name`, `Updated`). `encoding/json` tự động bỏ qua toàn bộ các trường thừa của Jira/Lark mà không cấp phát bộ nhớ cho chúng.
-3. **Giới hạn đồng thời (Concurrency Cap):** Worker pool tối đa 2–3 tác vụ LLM/Webhook chạy song song (phù hợp CPU 2 nhân P6200).
-4. **Cân nhắc Lazy Spawn cho MCP Server (tùy chọn nâng cao):**
-   * Mặc định chạy 3 MCP server ở chế độ persistent `stdio` (~12 MiB × 3 = ~36 MiB) để phản hồi tức thì `< 10 ms`.
-   * Nếu sau này thêm nhiều MCP server mới (ví dụ Notion, Gmail), kiến trúc `mcpclient` hỗ trợ chế độ **idle-reap** (tắt process con sau 10 phút không dùng, tự spawn lại trong ~30 ms khi có tool call).
+### Chiến lược kiểm soát RAM tối đa
+1. **Tắt mặc định & Chỉ bật 1–2 MCP cùng lúc:** Không bao giờ chạy đồng loạt cả 3 MCP + Webhook nếu chưa cần dùng; quản lý bật/tắt tức thì qua `fxz enable` / `fxz disable` / `fxz switch`.
+2. **Pre-filtering ngay khi parse HTTP Response trong MCP:** Định nghĩa Go `struct` chỉ chứa đúng các trường cần thiết (`Key`, `Summary`, `Status.Name`, `Updated`). `encoding/json` bỏ qua toàn bộ trường rác mà không cấp phát bộ nhớ.
+3. **Tắt `mmap` của SQLite (`mmap_size=0`):** `cache_size=-4000` (4 MiB) và `temp_store=FILE` trong `webhook-bridge`.
+4. **Hỗ trợ LRU / Idle-Reap Pool trong `fork-persional/picoclaw`:** Đóng tiến trình MCP con sau 5 phút nhàn rỗi và chỉ giữ tối đa 1–2 tiến trình hoạt động song song.
 
 ---
 
-## 5. Công nghệ ngoại vi (External Services & Infra)
+## 5. Công nghệ ngoại vi & Hạ tầng (External Services & Infra)
 
 | Thành phần | Công nghệ / Dịch vụ | Vai trò trong kiến trúc |
 | :--- | :--- | :--- |
-| **LLM Gateway** | **9Router** (OpenAI-Compatible `/v1/chat/completions`) | Định tuyến model suy luận ra ngoài (cloud/API), không chạy model AI cục bộ trên Pentium P6200. |
-| **Channel tương tác** | **Discord Bot** (Gateway WebSocket + Slash Commands) | Giao diện người-máy duy nhất: nhận lệnh, gửi báo cáo sáng/tối và cảnh báo PR. |
-| **Ingress Công khai** | **Cloudflare Tunnel (`cloudflared`)** | Nhận HTTP Webhook từ GitHub/GitLab vào `127.0.0.1:8090` không cần mở port router. |
-| **Quản trị nội bộ** | **Tailscale (`100.123.94.61`)** | SSH, deploy từ Windows (`100.80.113.123`), truy cập endpoint `/healthz` và `/metrics` nội bộ. |
-| **Process Manager** | **Ubuntu `systemd` + `journald`** | Tự động khởi động cùng server, restart khi lỗi, giới hạn cgroup RAM/CPU và quản lý log. |
+| **LLM Gateway** | **`fork-persional/9router-go`** (`127.0.0.1:20128`) | Self-hosted Go proxy xoay vòng API key, fallback model, RTK token saver (build `GOAMD64=v1`). |
+| **Agent & Discord** | **`fork-persional/picoclaw`** (`127.0.0.1:18790`) | Discord Gateway Bot (`allow_from`), ReAct loop, Cron và quản lý MCP tools. |
+| **Ingress Công khai** | **Cloudflare Tunnel (`cloudflared`)** | Nhận HTTP Webhook từ GitHub/GitLab vào `127.0.0.1:8090` khi bật `webhook-bridge`. |
+| **Quản trị nội bộ** | **Tailscale (`100.123.94.61`)** | SSH, deploy từ Windows (`100.80.113.123`), SSH port-forward vào Dashboard `9router-go` (`:20128`). |
+| **Process Manager** | **Ubuntu `systemd` + `journald`** | Quản lý tất cả binary đặt chung dưới `/opt/harness-agent/`, restart & giới hạn cgroup RAM/CPU. |

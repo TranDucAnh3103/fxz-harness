@@ -5,10 +5,21 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/tranducanh3103/harness-agent/migrations"
 	_ "modernc.org/sqlite"
 )
+
+// OutboxItem represents a queued Discord notification awaiting delivery or retry.
+type OutboxItem struct {
+	ID          int64
+	ChannelID   string
+	PayloadText string
+	SourceRef   string
+	Attempts    int
+	MaxAttempts int
+}
 
 // Store wraps a low-memory WAL SQLite database for webhook deduplication and state.
 type Store struct {
@@ -64,15 +75,24 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
-	raw, err := migrations.FS.ReadFile("001_init.sql")
-	if err != nil {
-		return fmt.Errorf("read migration 001_init.sql: %w", err)
+	steps := []struct {
+		version int
+		file    string
+	}{
+		{version: 1, file: "001_init.sql"},
+		{version: 2, file: "002_harness_state.sql"},
 	}
-	if _, err := s.db.ExecContext(ctx, string(raw)); err != nil {
-		return fmt.Errorf("exec migration 001_init.sql: %w", err)
-	}
-	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version) VALUES (1)`); err != nil {
-		return fmt.Errorf("record schema migration 1: %w", err)
+	for _, st := range steps {
+		raw, err := migrations.FS.ReadFile(st.file)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", st.file, err)
+		}
+		if _, err := s.db.ExecContext(ctx, string(raw)); err != nil {
+			return fmt.Errorf("exec migration %s: %w", st.file, err)
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)`, st.version); err != nil {
+			return fmt.Errorf("record schema migration %d: %w", st.version, err)
+		}
 	}
 	return nil
 }
@@ -90,7 +110,7 @@ func (s *Store) TryClaimWebhook(ctx context.Context, provider, deliveryID, dedup
 		SELECT 1 FROM webhook_events
 		WHERE dedup_key = ?
 		  AND status IN ('queued', 'processing', 'completed')
-		  AND received_at >= datetime('now', '-10 minutes')
+		  AND received_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-10 minutes')
 		LIMIT 1`, dedupKey).Scan(&recentExists)
 	if err == nil {
 		return false, nil
@@ -134,6 +154,108 @@ func (s *Store) UpdateWebhookStatus(ctx context.Context, provider, deliveryID, s
 		status, errMsg, status, provider, deliveryID)
 	if err != nil {
 		return fmt.Errorf("update webhook status: %w", err)
+	}
+	return nil
+}
+
+// RecoverStuckWebhooks marks interrupted queued/processing webhook records as failed on startup
+// so subsequent deliveries for the same dedup_key are not blocked.
+func (s *Store) RecoverStuckWebhooks(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE webhook_events
+		SET status = 'failed',
+		    error_message = 'interrupted by restart',
+		    processed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		WHERE status IN ('queued', 'processing')`)
+	if err != nil {
+		return 0, fmt.Errorf("recover stuck webhooks: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("recover stuck webhooks rows affected: %w", err)
+	}
+	return affected, nil
+}
+
+// EnqueueOutbox inserts a failed Discord notification into notification_outbox for background retries.
+func (s *Store) EnqueueOutbox(ctx context.Context, channelID, payloadText, sourceRef string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO notification_outbox (channel_id, payload_text, source_ref, attempts, max_attempts, status)
+		VALUES (?, ?, ?, 0, 5, 'pending')`,
+		channelID, payloadText, sourceRef)
+	if err != nil {
+		return 0, fmt.Errorf("enqueue outbox: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("enqueue outbox last insert id: %w", err)
+	}
+	return id, nil
+}
+
+// ClaimDueOutbox returns pending outbox items whose next_retry_at has elapsed.
+func (s *Store) ClaimDueOutbox(ctx context.Context, limit int) ([]OutboxItem, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, channel_id, payload_text, source_ref, attempts, max_attempts
+		FROM notification_outbox
+		WHERE status = 'pending'
+		  AND next_retry_at <= strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		ORDER BY id ASC
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("claim due outbox: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var items []OutboxItem
+	for rows.Next() {
+		var it OutboxItem
+		if err := rows.Scan(&it.ID, &it.ChannelID, &it.PayloadText, &it.SourceRef, &it.Attempts, &it.MaxAttempts); err != nil {
+			return nil, fmt.Errorf("scan outbox item: %w", err)
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate outbox rows: %w", err)
+	}
+	return items, nil
+}
+
+// MarkOutboxSent marks an outbox item as delivered.
+func (s *Store) MarkOutboxSent(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE notification_outbox
+		SET status = 'sent',
+		    sent_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+		    last_error = ''
+		WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("mark outbox sent: %w", err)
+	}
+	return nil
+}
+
+// MarkOutboxRetryOrDead increments attempts and schedules a retry or transitions to dead when exhausted.
+func (s *Store) MarkOutboxRetryOrDead(ctx context.Context, id int64, errMsg string, backoff time.Duration) error {
+	delaySec := int64(backoff.Seconds())
+	if delaySec < 1 {
+		delaySec = 1
+	}
+	modifier := fmt.Sprintf("+%d seconds", delaySec)
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE notification_outbox
+		SET attempts = attempts + 1,
+		    last_error = ?,
+		    status = CASE WHEN attempts + 1 >= max_attempts THEN 'dead' ELSE 'pending' END,
+		    next_retry_at = CASE WHEN attempts + 1 >= max_attempts
+		                         THEN next_retry_at
+		                         ELSE strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) END
+		WHERE id = ?`, errMsg, modifier, id)
+	if err != nil {
+		return fmt.Errorf("mark outbox retry or dead: %w", err)
 	}
 	return nil
 }

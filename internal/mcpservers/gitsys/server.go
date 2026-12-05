@@ -118,6 +118,37 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 			return marshalJSON(ReadTunnelURLs(tunnelPaths))
 		},
 	})
+
+	weatherClient := NewWeatherClient(nil)
+	srv.Register(mcpproto.Tool{
+		Name:        "sys_get_weather",
+		Description: "Fetch free Open-Meteo weather forecast (Asia/Ho_Chi_Minh). Defaults to Thủ Đức and Quận 1, TP.HCM.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"locations": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optional list of cities/districts (defaults to Thủ Đức & Quận 1, TP.HCM).",
+				},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Locations []string `json:"locations"`
+			}
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
+			rep, err := weatherClient.FetchWeather(ctx, in.Locations)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(rep)
+		},
+	})
 }
 
 // NewServer constructs a configured Git & System Vitals MCP stdio server.

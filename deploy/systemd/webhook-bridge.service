@@ -1,36 +1,36 @@
 [Unit]
 Description=Harness Webhook Bridge (GitHub/GitLab PR -> 9Router -> Discord)
-After=network-online.target
+After=network-online.target 9router.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=stephen
 Group=stephen
-WorkingDirectory=/var/lib/harness-agent
+WorkingDirectory=/opt/harness-agent/data
 
-EnvironmentFile=/etc/harness-agent/secrets.env
+EnvironmentFile=/opt/harness-agent/config/harness.env
 Environment="TZ=Asia/Ho_Chi_Minh"
 Environment="GOMEMLIMIT=20MiB"
 Environment="GOGC=50"
-Environment="SQLITE_PATH=/var/lib/harness-agent/webhook-bridge.db"
+Environment="SQLITE_PATH=/opt/harness-agent/data/webhook-bridge.db"
 Environment="WEBHOOK_LISTEN_ADDR=127.0.0.1:8090"
 
 ExecStart=/opt/harness-agent/current/bin/webhook-bridge
 
 Restart=always
 RestartSec=5s
-TimeoutStopSec=10s
+TimeoutStopSec=15s
 
-MemoryHigh=25M
-MemoryMax=40M
+MemoryHigh=30M
+MemoryMax=50M
 CPUQuota=50%
 TasksMax=32
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/harness-agent
+ReadWritePaths=/opt/harness-agent/data
 
 StandardOutput=journal
 StandardError=journal

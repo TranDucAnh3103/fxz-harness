@@ -113,3 +113,85 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 		t.Fatalf("expected 1 discord alert sent, got %d", discordSent.Load())
 	}
 }
+
+func TestWebhookOutboxRetryOnDiscordFailure(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "wh-outbox.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var attempts atomic.Int32
+	mockBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"- Tóm tắt outbox test"}}]}`))
+		case "/discord-hook":
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`rate limited`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockBackend.Close()
+
+	srv := NewServer(Config{
+		GitHubSecret: "topsecret",
+		Store:        st,
+		LLMClient:    llm.NewClient(mockBackend.URL+"/v1", "k", "gpt-4o-mini", mockBackend.Client()),
+		Notifier:     NewDiscordNotifier(mockBackend.URL+"/discord-hook", "", "", mockBackend.Client()),
+	})
+	srv.StartWorkers(ctx)
+	defer srv.StopWorkers()
+
+	payload := []byte(`{
+		"action": "opened",
+		"number": 99,
+		"pull_request": {
+			"title": "Outbox retry PR",
+			"html_url": "https://github.com/tranducanh3103/harness-agent/pull/99",
+			"user": {"login": "stephen"},
+			"head": {"sha": "def5678"}
+		},
+		"repository": {"full_name": "tranducanh3103/harness-agent"}
+	}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-GitHub-Delivery", "deliv-outbox-1")
+	req.Header.Set("X-Hub-Signature-256", signGitHub("topsecret", payload))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", rec.Code)
+	}
+
+	// Wait until first Discord attempt fails and item enters outbox.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		due, err := st.ClaimDueOutbox(ctx, 5)
+		if err == nil && len(due) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	due, err := st.ClaimDueOutbox(ctx, 5)
+	if err != nil || len(due) != 1 {
+		t.Fatalf("expected 1 outbox item queued after Discord 429, got %d err=%v", len(due), err)
+	}
+
+	// Flush manually -> second attempt succeeds and clears outbox.
+	srv.flushOutboxOnce(ctx)
+	if attempts.Load() != 2 {
+		t.Fatalf("expected 2 total Discord attempts after flush, got %d", attempts.Load())
+	}
+	dueAfter, err := st.ClaimDueOutbox(ctx, 5)
+	if err != nil || len(dueAfter) != 0 {
+		t.Fatalf("expected 0 pending outbox items after flush, got %d err=%v", len(dueAfter), err)
+	}
+}

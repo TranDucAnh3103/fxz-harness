@@ -23,6 +23,7 @@ const (
 	maxWebhookBodyBytes = 1 << 20 // 1 MiB
 	queueCapacity       = 32
 	workerCount         = 2
+	outboxFlushInterval = 15 * time.Second
 )
 
 // Server hosts GitHub/GitLab webhook endpoints and local /healthz + /metrics.
@@ -36,9 +37,10 @@ type Server struct {
 	logger       *slog.Logger
 	startedAt    time.Time
 
-	jobs      chan PREvent
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	jobs        chan PREvent
+	stopFlusher chan struct{}
+	wg          sync.WaitGroup
+	closeOnce   sync.Once
 
 	receivedCount atomic.Uint64
 	dedupedCount  atomic.Uint64
@@ -71,10 +73,11 @@ func NewServer(cfg Config) *Server {
 		logger:       cfg.Logger,
 		startedAt:    time.Now(),
 		jobs:         make(chan PREvent, queueCapacity),
+		stopFlusher:  make(chan struct{}),
 	}
 }
 
-// StartWorkers launches bounded background workers to analyze PR diffs asynchronously.
+// StartWorkers launches bounded background workers and the outbox retry flusher.
 func (s *Server) StartWorkers(ctx context.Context) {
 	for i := 0; i < workerCount; i++ {
 		s.wg.Add(1)
@@ -85,12 +88,21 @@ func (s *Server) StartWorkers(ctx context.Context) {
 			}
 		}(i + 1)
 	}
+
+	if s.store != nil && s.notifier != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.runOutboxFlusher(ctx)
+		}()
+	}
 }
 
-// StopWorkers closes the job queue and waits for in-flight workers to finish.
+// StopWorkers closes the job queue and waits for in-flight workers and the outbox flusher to finish.
 func (s *Server) StopWorkers() {
 	s.closeOnce.Do(func() {
 		close(s.jobs)
+		close(s.stopFlusher)
 	})
 	s.wg.Wait()
 }
@@ -229,19 +241,81 @@ func (s *Server) processJob(ctx context.Context, workerID int, ev PREvent) {
 		}
 	}
 
-	msg := fmt.Sprintf("**[%s] PR #%d: %s**\nTác giả: `%s` | Sự kiện: `%s`\n%s\n\n%s",
-		ev.Repo, ev.PRNumber, ev.Title, ev.Author, ev.Action, ev.URL, summary)
+	msg := fmt.Sprintf("**[FXZ harness] PR #%d — `%s`**\n- **Tiêu đề:** %s (`%s` | `%s`)\n- **Link:** %s\n\n%s",
+		ev.PRNumber, ev.Repo, ev.Title, ev.Author, ev.Action, ev.URL, summary)
 
 	if s.notifier != nil {
 		if err := s.notifier.SendAlert(jobCtx, msg); err != nil {
 			s.failedCount.Add(1)
-			s.logger.Error("discord push failed", "worker", workerID, "error", err)
+			s.logger.Error("discord push failed; queuing in outbox", "worker", workerID, "error", err)
+			if s.store != nil {
+				sourceRef := fmt.Sprintf("%s:%s#%d", ev.Provider, ev.Repo, ev.PRNumber)
+				if _, outErr := s.store.EnqueueOutbox(jobCtx, "default", msg, sourceRef); outErr != nil {
+					s.logger.Error("failed to enqueue outbox", "worker", workerID, "error", outErr)
+					_ = s.store.UpdateWebhookStatus(jobCtx, ev.Provider, ev.DeliveryID, "failed", err.Error())
+					return
+				}
+				_ = s.store.UpdateWebhookStatus(jobCtx, ev.Provider, ev.DeliveryID, "failed", "queued in outbox: "+err.Error())
+				return
+			}
 			_ = s.store.UpdateWebhookStatus(jobCtx, ev.Provider, ev.DeliveryID, "failed", err.Error())
 			return
 		}
 	}
 
 	_ = s.store.UpdateWebhookStatus(jobCtx, ev.Provider, ev.DeliveryID, "completed", "")
+}
+
+func (s *Server) runOutboxFlusher(ctx context.Context) {
+	ticker := time.NewTicker(outboxFlushInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.stopFlusher:
+			return
+		case <-ticker.C:
+			s.flushOutboxOnce(ctx)
+		}
+	}
+}
+
+func (s *Server) flushOutboxOnce(ctx context.Context) {
+	flushCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	items, err := s.store.ClaimDueOutbox(flushCtx, 5)
+	if err != nil {
+		s.logger.Warn("claim outbox failed", "error", err)
+		return
+	}
+	for _, it := range items {
+		if err := s.notifier.SendAlert(flushCtx, it.PayloadText); err != nil {
+			backoff := outboxBackoff(it.Attempts)
+			if mErr := s.store.MarkOutboxRetryOrDead(flushCtx, it.ID, err.Error(), backoff); mErr != nil {
+				s.logger.Error("mark outbox retry failed", "id", it.ID, "error", mErr)
+			}
+			continue
+		}
+		if err := s.store.MarkOutboxSent(flushCtx, it.ID); err != nil {
+			s.logger.Error("mark outbox sent failed", "id", it.ID, "error", err)
+		}
+	}
+}
+
+func outboxBackoff(attempts int) time.Duration {
+	switch attempts {
+	case 0:
+		return 15 * time.Second
+	case 1:
+		return 45 * time.Second
+	case 2:
+		return 135 * time.Second
+	default:
+		return 300 * time.Second
+	}
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {

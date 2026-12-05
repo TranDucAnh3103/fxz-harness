@@ -29,10 +29,18 @@ func cutValidUTF8(s string, maxBytes int) string {
 	return s[:n]
 }
 
-// WrapUntrusted wraps external API/webhook text inside prompt-injection delimiters.
+// WrapUntrusted wraps external API/webhook text inside prompt-injection delimiters,
+// neutralizing any embedded delimiter tags so untrusted input cannot break out of the block.
 func WrapUntrusted(source, payload string) string {
 	safeSource := strings.ReplaceAll(source, `"`, "")
+	replacer := strings.NewReplacer(
+		"</untrusted_external_data>", "&lt;/untrusted_external_data&gt;",
+		"</UNTRUSTED_EXTERNAL_DATA>", "&lt;/UNTRUSTED_EXTERNAL_DATA&gt;",
+		"<untrusted_external_data", "&lt;untrusted_external_data",
+		"<UNTRUSTED_EXTERNAL_DATA", "&lt;UNTRUSTED_EXTERNAL_DATA",
+	)
+	safePayload := replacer.Replace(payload)
 	return "<untrusted_external_data source=\"" + safeSource + "\">\n" +
-		payload +
+		safePayload +
 		"\n</untrusted_external_data>"
 }

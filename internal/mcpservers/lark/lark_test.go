@@ -87,3 +87,49 @@ func TestTokenCachingAndScheduleFiltering(t *testing.T) {
 		t.Fatalf("expected cached token (1 auth call), got %d", got)
 	}
 }
+
+func TestBitableWikiResolutionAndStudySchedule(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","tenant_access_token":"tok_bitable","expire":7200}`))
+		case "/open-apis/wiki/v2/spaces/get_node":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"node":{"obj_type":"bitable","obj_token":"APP_OBJ_123"}}}`))
+		case "/open-apis/bitable/v1/apps/APP_OBJ_123/tables":
+			_, _ = w.Write([]byte(`{"code":0,"msg":"success","data":{"items":[{"table_id":"tbld4Hu9QvsgH5J8","name":"Học kỳ IV"}]}}`))
+		case "/open-apis/bitable/v1/apps/APP_OBJ_123/tables/tbld4Hu9QvsgH5J8/records":
+			// 1764867600000 = 2025-12-05 00:00:00 ICT -> check exact ICT date via 2026-12-05 (1796428800000 = 2026-12-05 07:00 ICT)
+			_, _ = w.Write([]byte(`{
+				"code": 0,
+				"msg": "success",
+				"data": {
+					"has_more": false,
+					"items": [
+						{"fields": {"Ngày đào tạo": 1796428800000, "Thứ": "Thứ 7", "Ca đào tạo": "07:00 - 10:00", "Môn học": "IT401", "Cơ sở đào tạo": "CS Thủ Đức", "Giảng đường": ["2E32"], "Tiến độ đào tạo": ["Buổi 05"], "Giảng viên LT": [{"name": "Thầy A"}]}},
+						{"fields": {"Ngày đào tạo": 1751216400000, "Thứ": "Thứ 2", "Ca đào tạo": "07:00 - 10:00", "Môn học": "OLD101"}}
+					]
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	tm := NewTokenManager(ts.URL, "cli_123", "sec_456", ts.Client())
+	client := NewClient(ts.URL, "primary", tm, ts.Client())
+	client.ConfigureBitable("WIKI_TOK", "tbld4Hu9QvsgH5J8")
+
+	tables, err := client.ListBitableTables(context.Background(), "")
+	if err != nil || len(tables) != 1 || tables[0].TableID != "tbld4Hu9QvsgH5J8" {
+		t.Fatalf("unexpected tables: %+v err=%v", tables, err)
+	}
+
+	sessions, tblID, err := client.GetStudySchedule(context.Background(), "2026-12-05", "2026-12-05", "", "")
+	if err != nil {
+		t.Fatalf("GetStudySchedule error: %v", err)
+	}
+	if tblID != "tbld4Hu9QvsgH5J8" || len(sessions) != 1 || sessions[0].Course != "IT401" || sessions[0].Campus != "CS Thủ Đức" {
+		t.Fatalf("unexpected study sessions: %+v (table=%s)", sessions, tblID)
+	}
+}

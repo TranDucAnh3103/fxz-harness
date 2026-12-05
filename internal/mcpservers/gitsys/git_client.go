@@ -6,12 +6,46 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
 	"github.com/tranducanh3103/harness-agent/internal/pkg/textutil"
 )
+
+// OpenPR represents a lightweight open GitHub Pull Request summary for polling & listing.
+type OpenPR struct {
+	Number    int    `json:"number"`
+	Title     string `json:"title"`
+	Author    string `json:"author"`
+	HeadSHA   string `json:"head_sha"`
+	Draft     bool   `json:"draft"`
+	URL       string `json:"url"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+var githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
+func validateRepo(provider, repo string) error {
+	trimmed := strings.TrimSpace(repo)
+	if trimmed == "" || strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, "?# \t\r\n") {
+		return fmt.Errorf("invalid repo path: %q", repo)
+	}
+	switch strings.ToLower(provider) {
+	case "github":
+		if !githubRepoPattern.MatchString(trimmed) {
+			return fmt.Errorf("invalid github repo (expected owner/repo): %q", repo)
+		}
+	case "gitlab":
+		if strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") || !strings.Contains(trimmed, "/") {
+			return fmt.Errorf("invalid gitlab project path: %q", repo)
+		}
+	}
+	return nil
+}
 
 // PRMetadata summarizes a GitHub PR or GitLab MR concisely.
 type PRMetadata struct {
@@ -37,6 +71,10 @@ type GitClient struct {
 	githubToken   string
 	gitlabToken   string
 	httpClient    *http.Client
+
+	ghMu          sync.Mutex
+	cachedGHTok   string
+	cachedGHUntil time.Time
 }
 
 // NewGitClient initializes a GitClient for GitHub and GitLab REST APIs.
@@ -55,10 +93,13 @@ func NewGitClient(githubToken, gitlabToken string, httpClient *http.Client) *Git
 
 // GetPRMetadata fetches concise PR/MR metadata.
 func (g *GitClient) GetPRMetadata(ctx context.Context, provider, repo string, number int) (PRMetadata, error) {
+	if err := validateRepo(provider, repo); err != nil {
+		return PRMetadata{}, err
+	}
 	switch strings.ToLower(provider) {
 	case "github":
 		endpoint := fmt.Sprintf("%s/repos/%s/pulls/%d", g.githubBaseURL, repo, number)
-		body, err := g.doRequest(ctx, endpoint, "application/vnd.github+json", g.githubToken, "")
+		body, err := g.doRequest(ctx, endpoint, "application/vnd.github+json", g.resolveGitHubToken(ctx), "")
 		if err != nil {
 			return PRMetadata{}, err
 		}
@@ -140,10 +181,13 @@ func (g *GitClient) GetPRMetadata(ctx context.Context, provider, repo string, nu
 
 // GetPRDiff fetches and filters the unified diff for a PR/MR.
 func (g *GitClient) GetPRDiff(ctx context.Context, provider, repo string, number, maxBytes int) (FilteredDiff, error) {
+	if err := validateRepo(provider, repo); err != nil {
+		return FilteredDiff{}, err
+	}
 	switch strings.ToLower(provider) {
 	case "github":
 		endpoint := fmt.Sprintf("%s/repos/%s/pulls/%d", g.githubBaseURL, repo, number)
-		body, err := g.doRequest(ctx, endpoint, "application/vnd.github.diff", g.githubToken, "")
+		body, err := g.doRequest(ctx, endpoint, "application/vnd.github.diff", g.resolveGitHubToken(ctx), "")
 		if err != nil {
 			return FilteredDiff{}, err
 		}
@@ -175,6 +219,108 @@ func (g *GitClient) GetPRDiff(ctx context.Context, provider, repo string, number
 	default:
 		return FilteredDiff{}, fmt.Errorf("unsupported git provider: %s", provider)
 	}
+}
+
+// ListOpenPRs lists up to 10 most recently updated open Pull Requests for a GitHub repository.
+func (g *GitClient) ListOpenPRs(ctx context.Context, repo string) ([]OpenPR, error) {
+	if err := validateRepo("github", repo); err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/pulls?state=open&sort=updated&direction=desc&per_page=10", g.githubBaseURL, repo)
+	body, err := g.doRequest(ctx, endpoint, "application/vnd.github+json", g.resolveGitHubToken(ctx), "")
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Number    int    `json:"number"`
+		Title     string `json:"title"`
+		Draft     bool   `json:"draft"`
+		HTMLURL   string `json:"html_url"`
+		UpdatedAt string `json:"updated_at"`
+		User      struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("decode github open prs: %w", err)
+	}
+	out := make([]OpenPR, 0, len(raw))
+	for _, it := range raw {
+		out = append(out, OpenPR{
+			Number:    it.Number,
+			Title:     it.Title,
+			Author:    it.User.Login,
+			HeadSHA:   it.Head.SHA,
+			Draft:     it.Draft,
+			URL:       it.HTMLURL,
+			UpdatedAt: it.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+// GetGitHubPRHead fetches the current state and head SHA of a specific GitHub PR.
+func (g *GitClient) GetGitHubPRHead(ctx context.Context, repo string, number int) (OpenPR, string, error) {
+	if err := validateRepo("github", repo); err != nil {
+		return OpenPR{}, "", err
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/pulls/%d", g.githubBaseURL, repo, number)
+	body, err := g.doRequest(ctx, endpoint, "application/vnd.github+json", g.resolveGitHubToken(ctx), "")
+	if err != nil {
+		return OpenPR{}, "", err
+	}
+	var raw struct {
+		Number    int    `json:"number"`
+		State     string `json:"state"`
+		Title     string `json:"title"`
+		Draft     bool   `json:"draft"`
+		HTMLURL   string `json:"html_url"`
+		UpdatedAt string `json:"updated_at"`
+		User      struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Head struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return OpenPR{}, "", fmt.Errorf("decode github pr head: %w", err)
+	}
+	return OpenPR{
+		Number:    raw.Number,
+		Title:     raw.Title,
+		Author:    raw.User.Login,
+		HeadSHA:   raw.Head.SHA,
+		Draft:     raw.Draft,
+		URL:       raw.HTMLURL,
+		UpdatedAt: raw.UpdatedAt,
+	}, raw.State, nil
+}
+
+func (g *GitClient) resolveGitHubToken(ctx context.Context) string {
+	if g.githubToken != "" {
+		return g.githubToken
+	}
+	g.ghMu.Lock()
+	defer g.ghMu.Unlock()
+	if g.cachedGHTok != "" && time.Now().Before(g.cachedGHUntil) {
+		return g.cachedGHTok
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "gh", "auth", "token").Output()
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(out))
+	if tok != "" {
+		g.cachedGHTok = tok
+		g.cachedGHUntil = time.Now().Add(5 * time.Minute)
+	}
+	return tok
 }
 
 func (g *GitClient) doRequest(ctx context.Context, endpoint, accept, bearer, gitlabToken string) ([]byte, error) {

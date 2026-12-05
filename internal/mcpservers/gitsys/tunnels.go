@@ -1,11 +1,14 @@
 package gitsys
 
 import (
+	"io"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 )
+
+const maxTunnelLogTailBytes int64 = 64 * 1024
 
 var tryCloudflareRegex = regexp.MustCompile(`https://[-a-z0-9.]+\.trycloudflare\.com`)
 
@@ -53,7 +56,7 @@ func ReadTunnelURLs(paths map[string]string) TunnelReport {
 	errs := make(map[string]string)
 
 	for name, path := range paths {
-		data, err := os.ReadFile(path)
+		data, err := readTailBytes(path, maxTunnelLogTailBytes)
 		if err != nil {
 			errs[name] = err.Error()
 			continue
@@ -69,4 +72,24 @@ func ReadTunnelURLs(paths map[string]string) TunnelReport {
 		rep.Errors = errs
 	}
 	return rep
+}
+
+func readTailBytes(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size > maxBytes {
+		if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }

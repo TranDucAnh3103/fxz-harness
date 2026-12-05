@@ -1,12 +1,11 @@
-# HEARTBEAT / Scheduled Checklists
+# HEARTBEAT.md — Giám sát Sức khỏe Định kỳ
 
-* **Morning Briefing (08:00 T2-T6, Asia/Ho_Chi_Minh):**
-  1. Gọi `jira_get_my_issues(status_category="active", limit=15)`.
-  2. Gọi `lark_get_schedule(start_date=TODAY, end_date=TODAY)`.
-  3. Gọi `lark_list_tasks(completed=false, limit=15)`.
-  4. Tổng hợp thành bản tin buổi sáng ngắn gọn theo 3 mục: (1) Lịch họp hôm nay, (2) Việc Jira ưu tiên, (3) Lark tasks sắp đến hạn.
+Báo cáo buổi sáng (`06:00`) và cuối ngày (`18:30`) do Cron jobs đảm nhiệm gửi thẳng vào `#daily-report` (`1578719025687433308`).
 
-* **Evening Wrap-up (18:30 T2-T6, Asia/Ho_Chi_Minh):**
-  1. Kiểm tra lại việc còn tồn trong ngày từ Jira & Lark.
-  2. Gọi `lark_get_schedule` cho ngày mai.
-  3. Gửi nhắc việc ngắn gọn cuối ngày.
+Ở mỗi lượt Heartbeat nền:
+1. Gọi `sys_get_vitals(include_services=true, include_docker=false)`.
+2. Chỉ phát cảnh báo nếu phát hiện bất thường nghiêm trọng:
+   - Bất kỳ dịch vụ lõi nào (`9router.service`, `picoclaw.service`, `webhook-bridge.service`, `mysql.service`, `hscc-api.service`, `tunnel-*`) bị `inactive` / `failed`, HOẶC
+   - `ram_avail_mib < 300`, HOẶC
+   - `disk_root_used_pct > 85`.
+3. Nếu mọi thứ ổn định, chỉ trả về đúng `HEARTBEAT_OK`.

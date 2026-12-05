@@ -14,7 +14,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: true
 
       - name: Check formatting (gofmt)
@@ -43,3 +43,4 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o dist/linux-amd64/mcp-jira ./cmd/mcp-jira
           go build -trimpath -ldflags="-s -w" -o dist/linux-amd64/mcp-lark ./cmd/mcp-lark
           go build -trimpath -ldflags="-s -w" -o dist/linux-amd64/mcp-git-sys ./cmd/mcp-git-sys
+          go build -trimpath -ldflags="-s -w" -o dist/linux-amd64/mcp-state ./cmd/mcp-state

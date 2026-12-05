@@ -27,7 +27,8 @@ type SystemVitals struct {
 }
 
 var defaultWatchedServices = []string{
-	"harness-agent.service",
+	"9router.service",
+	"picoclaw.service",
 	"webhook-bridge.service",
 	"tunnel-wavelink.service",
 	"tunnel-memostack.service",

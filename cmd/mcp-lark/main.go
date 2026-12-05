@@ -36,6 +36,7 @@ func main() {
 
 	tokens := lark.NewTokenManager(baseURL, appID, appSecret, nil)
 	client := lark.NewClient(baseURL, calendarID, tokens, nil)
+	client.ConfigureBitable(os.Getenv("LARK_WIKI_TOKEN"), os.Getenv("LARK_BITABLE_TABLE_ID"))
 	srv := lark.NewServer(client, logger)
 	if err := srv.ServeStdio(ctx); err != nil {
 		logger.Error("mcp-lark stopped with error", "error", err)

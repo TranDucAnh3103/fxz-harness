@@ -28,14 +28,15 @@ Build **Personal AI Agent & Notification Hub (`harness-agent`)** running 24/7 on
 Target host: `homeserver310306` (`100.123.94.61` via Tailscale, Ubuntu 24.04.5 LTS, user `stephen`).
 
 1. **CPU Compatibility (`GOAMD64=v1`):** Intel Pentium P6200 (2C/2T @ 2.13 GHz) **does NOT support AVX or SSE4.x**.
-   * All Linux production builds (both this repo AND `picoclaw`) **MUST** use `GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0`.
-2. **Memory Budget (`< 100 MiB` total RSS):** Physical RAM is 3.51 GiB shared with MySQL, MongoDB 4.4, WaveLink, MemoStack, and NodePilot.
-   * Keep `picoclaw` + `webhook-bridge` + 3 MCP child processes (`mcp-jira`, `mcp-lark`, `mcp-git-sys`) under `100 MiB` total RSS (`GOMEMLIMIT`, `GOGC=50`).
+   * All Linux production builds (`fxz-harness`, `picoclaw`, AND `9router-go`) **MUST** use `GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0`.
+2. **Memory Budget & Default-Off Policy:** Physical RAM is 3.51 GiB shared with MySQL, MongoDB 4.4, WaveLink, MemoStack, and NodePilot.
+   * All 3 MCP servers (`jira`, `lark`, `git-sys`) and `webhook-bridge` start **DISABLED by default**.
+   * Enable at most **1–2 MCP servers concurrently** (`MAX_ACTIVE_MCPS=2`) to prevent RAM exhaustion.
    * Cap HTTP body reads (`<= 1 MiB` for webhooks, `<= 2 MiB` for API responses) using `io.LimitReader` / `http.MaxBytesReader`.
-3. **No Docker for Agent Layer:** Deploy static Go binaries managed by `systemd`, never containers.
+3. **Unified Homeserver Root (`/opt/harness-agent/`):** Keep ALL service binaries, configs (`config/`), runtime data (`data/`), and backups for `9router-go`, `picoclaw`, `webhook-bridge`, and MCPs inside `/opt/harness-agent/`. Never use Docker for the Agent layer.
 4. **No Local Vector DB:** Use Pure-Go SQLite (`modernc.org/sqlite`) with `WAL`, `mmap_size=0`, `cache_size=-4000` (4 MiB), `temp_store=FILE`.
 5. **Pre-filtering at MCP Layer:** Strip bloated JSON metadata (Jira `customfield_*`, avatars, Lark metadata, lockfiles/minified assets in Git diffs) inside the MCP server before returning observations to the LLM.
-6. **Port Allocation:** Bind `webhook-bridge` strictly to `127.0.0.1:8090` (prod) or `127.0.0.1:18090` (dev), and PicoClaw gateway (if enabled) to `127.0.0.1:18790`. Never conflict with `22`, `80`, `3306`, `8080` (WaveLink), `8088` (MemoStack), `17880` (NodePilot).
+6. **Port Allocation:** Bind `webhook-bridge` to `127.0.0.1:8090`, `picoclaw` gateway to `127.0.0.1:18790`, and `9router-go` to `127.0.0.1:20128`. Never conflict with `22`, `80`, `3306`, `8080` (WaveLink), `8088` (MemoStack), `17880` (NodePilot).
 
 ## 3. Strict Package Boundaries
 
