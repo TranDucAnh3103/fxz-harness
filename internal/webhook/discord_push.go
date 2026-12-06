@@ -42,7 +42,7 @@ func (d *DiscordNotifier) SendAlert(ctx context.Context, message string) error {
 
 // SendToChannel posts a capped message directly to targetChannelID (falling back to webhookURL if no botToken).
 func (d *DiscordNotifier) SendToChannel(ctx context.Context, targetChannelID, message string) error {
-	content := textutil.TruncateUTF8(message, 1950)
+	content := textutil.TruncateUTF8(textutil.LimitDiscordLinkEmbeds(message, 1), 1950)
 	payload, err := json.Marshal(map[string]string{"content": content})
 	if err != nil {
 		return fmt.Errorf("marshal discord alert: %w", err)

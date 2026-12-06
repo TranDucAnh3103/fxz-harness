@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpeco"
+	"github.com/tranducanh3103/harness-agent/internal/pkg/textutil"
 	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
@@ -93,7 +94,7 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 
 func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, statusLine string, tunnels map[string]string, svcPairs []string, prefs store.OutputStylePrefs) string {
 	if prefs.NoTables {
-		return fmt.Sprintf(
+		return textutil.LimitDiscordLinkEmbeds(fmt.Sprintf(
 			"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
 				"- Thời điểm phát hiện: `%s` | Uptime: `%ds`\n"+
 				"- Trạng thái: %s\n"+
@@ -109,9 +110,9 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 			tunnels["memostack"],
 			tunnels["nodepilot"],
 			strings.Join(svcPairs, " | "),
-		)
+		), 1)
 	}
-	return fmt.Sprintf(
+	return textutil.LimitDiscordLinkEmbeds(fmt.Sprintf(
 		"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
 			"- Thời điểm phát hiện: `%s` | Uptime: `%ds`\n"+
 			"- Trạng thái: %s\n"+
@@ -131,7 +132,7 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 		tunnels["memostack"],
 		tunnels["nodepilot"],
 		trimRunes(strings.Join(svcPairs, " | "), 56),
-	)
+	), 1)
 }
 
 func readUptimeSeconds() int64 {
