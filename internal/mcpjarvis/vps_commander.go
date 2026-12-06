@@ -166,7 +166,7 @@ func VPSExec(ctx context.Context, v *vault.Vault, command, workDir string, timeo
 		}
 	}
 
-	output := boundOutput(outBuf.String(), 10000)
+	output := boundOutput(outBuf.String(), 5200)
 	res := map[string]any{
 		"command":     command,
 		"exit_code":   exitCode,
