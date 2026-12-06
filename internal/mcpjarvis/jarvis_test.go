@@ -140,3 +140,14 @@ func TestCleanDDGLinkAndStripHTML(t *testing.T) {
 		t.Fatalf("stripHTML = %q", got)
 	}
 }
+
+func TestBoundOutput_FitsInlineMCPBudget(t *testing.T) {
+	long := strings.Repeat("a", 12000)
+	out := boundOutput(long, 5200)
+	if len([]rune(out)) > 5400 {
+		t.Fatalf("boundOutput rune length = %d, expected <= 5400", len([]rune(out)))
+	}
+	if !strings.Contains(out, "chars omitted") {
+		t.Fatalf("expected omission marker in bounded output")
+	}
+}

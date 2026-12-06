@@ -330,7 +330,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			if err != nil {
 				return "", err
 			}
-			return string(data), nil
+			return CompactWaveLinkAudioListJSON(data), nil
 		},
 	})
 

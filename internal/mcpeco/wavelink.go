@@ -346,6 +346,76 @@ func (c *WaveLinkClient) ListAudios(ctx context.Context, search string, limit in
 	return json.RawMessage(raw), nil
 }
 
+// CompactWaveLinkAudioListJSON trims bulky prose fields (transcript/lyrics/description/raw_metadata)
+// and empty values from WaveLink audio list responses so MCP outputs stay compact and inline.
+func CompactWaveLinkAudioListJSON(raw json.RawMessage) string {
+	var top any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return string(raw)
+	}
+
+	compactItem := func(m map[string]any) map[string]any {
+		keep := make(map[string]any, len(m))
+		for k, v := range m {
+			if v == nil {
+				continue
+			}
+			if s, ok := v.(string); ok {
+				trimmed := strings.TrimSpace(s)
+				if trimmed == "" {
+					continue
+				}
+				switch strings.ToLower(k) {
+				case "description", "transcript", "lyrics", "raw_metadata":
+					r := []rune(trimmed)
+					if len(r) > 160 {
+						trimmed = string(r[:157]) + "..."
+					}
+				}
+				keep[k] = trimmed
+				continue
+			}
+			if arr, ok := v.([]any); ok && len(arr) == 0 {
+				continue
+			}
+			keep[k] = v
+		}
+		return keep
+	}
+
+	compactSlice := func(items []any) []any {
+		out := make([]any, 0, len(items))
+		for _, it := range items {
+			if m, ok := it.(map[string]any); ok {
+				out = append(out, compactItem(m))
+			} else {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+
+	switch v := top.(type) {
+	case []any:
+		top = compactSlice(v)
+	case map[string]any:
+		for _, key := range []string{"data", "audios", "items"} {
+			if arr, ok := v[key].([]any); ok {
+				v[key] = compactSlice(arr)
+			}
+		}
+		top = v
+	default:
+		return string(raw)
+	}
+
+	b, err := json.Marshal(top)
+	if err != nil {
+		return string(raw)
+	}
+	return string(b)
+}
+
 // ListAllYouTubeVideoIDs queries WaveLink's lightweight catalog endpoint and returns video_id -> audio_id.
 func (c *WaveLinkClient) ListAllYouTubeVideoIDs(ctx context.Context) (map[string]int64, error) {
 	raw, err := c.doRequest(ctx, http.MethodGet, "/api/v1/audios?all=true&fields=catalog", nil, false)
