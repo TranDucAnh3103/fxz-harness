@@ -93,3 +93,39 @@ func TestMemorySyncerPreservesMarkersAndCapsSize(t *testing.T) {
 		t.Fatalf("unexpected daily file content: %s", string(dailyRaw))
 	}
 }
+
+func TestMemorySyncerPlacesPreferenceRulesFirstWithOverrideHeader(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(tmp, "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if _, err := st.UpsertLearnedMemory(ctx, "work", "jira_rule", "Check Jira ELMS", 5, "discord"); err != nil {
+		t.Fatalf("upsert work: %v", err)
+	}
+	if _, err := st.UpsertLearnedMemory(ctx, "preference", "mobile_friendly_list_format", "Không vẽ bảng ở mọi kênh, chỉ liệt kê từng dòng.", 4, "discord"); err != nil {
+		t.Fatalf("upsert preference: %v", err)
+	}
+
+	memDir := filepath.Join(tmp, "memory")
+	syncer := NewMemorySyncer(memDir)
+	if err := syncer.SyncLongTerm(ctx, st); err != nil {
+		t.Fatalf("SyncLongTerm: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(memDir, "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("read MEMORY.md: %v", err)
+	}
+	got := string(raw)
+	prefIdx := strings.Index(got, "Quy tắc bắt buộc của Stephen")
+	workIdx := strings.Index(got, "### Công việc")
+	if prefIdx < 0 || workIdx < 0 || prefIdx >= workIdx {
+		t.Fatalf("expected preference override header before work section, got:\n%s", got)
+	}
+	if !strings.Contains(got, "Không vẽ bảng ở mọi kênh") {
+		t.Fatalf("expected preference rule content in MEMORY.md, got:\n%s", got)
+	}
+}

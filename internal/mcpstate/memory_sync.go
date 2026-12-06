@@ -16,7 +16,7 @@ import (
 const (
 	autoLearnedStartMarker = "<!-- AUTO_LEARNED_START -->"
 	autoLearnedEndMarker   = "<!-- AUTO_LEARNED_END -->"
-	maxLongTermBytes       = 2200
+	maxLongTermBytes       = 3200
 	maxDailyBytes          = 1800
 )
 
@@ -47,7 +47,7 @@ func (s *MemorySyncer) SyncLongTerm(ctx context.Context, st *store.Store) error 
 }
 
 func (s *MemorySyncer) syncLongTermLocked(ctx context.Context, st *store.Store) error {
-	memories, err := st.ListLearnedMemories(ctx, "", 25)
+	memories, err := st.ListLearnedMemories(ctx, "", 50)
 	if err != nil {
 		return fmt.Errorf("load learned memories for sync: %w", err)
 	}
@@ -111,7 +111,7 @@ var categoryOrder = []struct {
 	key   string
 	label string
 }{
-	{key: "preference", label: "Phong cách & Tùy chọn"},
+	{key: "preference", label: "Quy tắc bắt buộc của Stephen (Ưu tiên cao nhất — Ghi đè mọi mẫu mặc định)"},
 	{key: "work", label: "Công việc"},
 	{key: "study", label: "Học tập"},
 	{key: "tech", label: "Kỹ thuật"},

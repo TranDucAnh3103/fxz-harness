@@ -348,12 +348,22 @@ func (s *Server) handleVaultYouTubeOAuthFinish(w http.ResponseWriter, r *http.Re
 func (s *Server) handleInternalYouTubeSync(w http.ResponseWriter, r *http.Request) {
 	yt := mcpeco.NewYouTubeClient(s.vault)
 	wl := mcpeco.NewWaveLinkClient(s.vault)
-	res, err := mcpeco.SyncYouTubePlaylists(r.Context(), s.store, yt, wl, "", 5)
-	if err != nil {
+	report, err := mcpeco.SyncYouTubePlaylistsDetailed(r.Context(), s.store, yt, wl, "", 15)
+	if err != nil && len(report.Results) == 0 {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSONOK(w, map[string]any{"ok": true, "count": len(res), "results": res})
+	writeJSONOK(w, map[string]any{
+		"ok":                       err == nil,
+		"count":                    len(report.Results),
+		"imported_count":           report.ImportedCount,
+		"duplicate_count":          report.DuplicateCount,
+		"failed_count":             report.FailedCount,
+		"pending_remaining":        report.PendingRemaining,
+		"reconciled_with_wavelink": report.ReconciledWithWaveLink,
+		"playlist_errors":          report.PlaylistErrors,
+		"results":                  report.Results,
+	})
 }
 
 func writeJSONOK(w http.ResponseWriter, v any) {

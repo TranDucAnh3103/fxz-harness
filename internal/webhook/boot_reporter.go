@@ -82,7 +82,36 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 		statusLine = fmt.Sprintf("[WARN] Có %d dịch vụ chưa chạy: %s (có thể mở khóa PIN Root bằng /np-unlock rồi nhắn khởi động ngay tại kênh này).", len(downList), errSummary)
 	}
 
-	msg := fmt.Sprintf(
+	prefs := s.store.GetOutputStylePrefs(ctx)
+	msg := formatBootReportMessage(rowID, time.Now().In(loc).Format("2006-01-02 15:04:05 ICT"), uptimeSec, statusLine, tunnels, svcPairs, prefs)
+	if err := s.notifier.SendToChannel(ctx, bootChannelID, msg); err != nil {
+		s.logger.Warn("send boot report failed", "error", err)
+		return
+	}
+	_ = s.store.MarkBootEventNotified(ctx, rowID)
+}
+
+func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, statusLine string, tunnels map[string]string, svcPairs []string, prefs store.OutputStylePrefs) string {
+	if prefs.NoTables {
+		return fmt.Sprintf(
+			"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
+				"- Thời điểm phát hiện: `%s` | Uptime: `%ds`\n"+
+				"- Trạng thái: %s\n"+
+				"- WaveLink URL: %s\n"+
+				"- MemoStack URL: %s\n"+
+				"- NodePilot URL: %s\n"+
+				"- Services: `%s`",
+			rowID,
+			detectedAt,
+			uptimeSec,
+			statusLine,
+			tunnels["wavelink"],
+			tunnels["memostack"],
+			tunnels["nodepilot"],
+			strings.Join(svcPairs, " | "),
+		)
+	}
+	return fmt.Sprintf(
 		"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
 			"- Thời điểm phát hiện: `%s` | Uptime: `%ds`\n"+
 			"- Trạng thái: %s\n"+
@@ -95,7 +124,7 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 			"Services         | %s\n"+
 			"```",
 		rowID,
-		time.Now().In(loc).Format("2006-01-02 15:04:05 ICT"),
+		detectedAt,
 		uptimeSec,
 		statusLine,
 		tunnels["wavelink"],
@@ -103,11 +132,6 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 		tunnels["nodepilot"],
 		trimRunes(strings.Join(svcPairs, " | "), 56),
 	)
-	if err := s.notifier.SendToChannel(ctx, bootChannelID, msg); err != nil {
-		s.logger.Warn("send boot report failed", "error", err)
-		return
-	}
-	_ = s.store.MarkBootEventNotified(ctx, rowID)
 }
 
 func readUptimeSeconds() int64 {

@@ -107,3 +107,40 @@ func TestAdaptiveMemoryCRUDAndSanitization(t *testing.T) {
 		t.Fatalf("expected 1 pruned row, got pruned=%d err=%v", pruned, err)
 	}
 }
+
+func TestGetOutputStylePrefs_NewestPreferenceWins(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "prefs.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Default is mobile-friendly NoTables=true
+	if got := st.GetOutputStylePrefs(ctx); !got.NoTables {
+		t.Fatalf("expected default NoTables=true, got %+v", got)
+	}
+
+	if _, err := st.UpsertLearnedMemory(ctx, "preference", "mobile_friendly_list_format", "Không vẽ bảng ở mọi kênh, chỉ liệt kê từng dòng.", 5, "discord"); err != nil {
+		t.Fatalf("upsert no-table rule: %v", err)
+	}
+	if got := st.GetOutputStylePrefs(ctx); !got.NoTables {
+		t.Fatalf("expected NoTables=true after mobile_friendly_list_format, got %+v", got)
+	}
+
+	// Explicit newer preference opting into tables overrides older no-table rule
+	if _, err := st.UpsertLearnedMemory(ctx, "preference", "table_mode_opt_in", "Ưu tiên vẽ bảng dạng text cho gọn.", 5, "discord"); err != nil {
+		t.Fatalf("upsert table opt-in: %v", err)
+	}
+	if got := st.GetOutputStylePrefs(ctx); got.NoTables {
+		t.Fatalf("expected NoTables=false after newer table opt-in, got %+v", got)
+	}
+
+	// Newer no-table rule overrides table opt-in
+	if _, err := st.UpsertLearnedMemory(ctx, "preference", "no_tables_again", "Không vẽ bảng, chỉ liệt kê từng dòng", 5, "discord"); err != nil {
+		t.Fatalf("upsert no-table override: %v", err)
+	}
+	if got := st.GetOutputStylePrefs(ctx); !got.NoTables {
+		t.Fatalf("expected NoTables=true after newest no-table rule, got %+v", got)
+	}
+}

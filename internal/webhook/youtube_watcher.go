@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpeco"
+	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
 // StartYouTubeWatcher periodically polls watched YouTube playlists and auto-imports new videos into WaveLink.
@@ -45,16 +46,19 @@ func (s *Server) StartYouTubeWatcher(ctx context.Context, interval time.Duration
 }
 
 func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
-	pollCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	pollCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 
 	yt := mcpeco.NewYouTubeClient(s.vault)
 	wl := mcpeco.NewWaveLinkClient(s.vault)
-	results, err := mcpeco.SyncYouTubePlaylists(pollCtx, s.store, yt, wl, "", 5)
+	report, err := mcpeco.SyncYouTubePlaylistsDetailed(pollCtx, s.store, yt, wl, "", 10)
 	if err != nil {
-		s.logger.Warn("youtube watcher poll failed", "error", err)
-		return
+		s.logger.Warn("youtube watcher poll failed", "error", err, "partial_results", len(report.Results))
 	}
+	if len(report.PlaylistErrors) > 0 {
+		s.logger.Warn("youtube watcher playlist fetch errors", "errors", report.PlaylistErrors)
+	}
+	results := report.Results
 	if len(results) == 0 {
 		return
 	}
@@ -78,9 +82,47 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 		byChannel[ch] = append(byChannel[ch], r)
 	}
 
+	prefs := s.store.GetOutputStylePrefs(pollCtx)
 	for chID, items := range byChannel {
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("**[FXZ harness] Auto-Import YouTube -> WaveLink (%d video)**\n", len(items)))
+		msg := formatYouTubeSyncMessage(items, prefs)
+		if err := s.notifier.SendToChannel(pollCtx, chID, msg); err != nil {
+			s.logger.Warn("youtube watcher notify failed", "channel_id", chID, "error", err)
+		}
+	}
+}
+
+func formatYouTubeSyncMessage(items []mcpeco.SyncResult, prefs store.OutputStylePrefs) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("**[FXZ harness] Auto-Import YouTube -> WaveLink (%d video)**\n", len(items)))
+	if prefs.NoTables {
+		for _, it := range items {
+			stLabel := "[OK]"
+			if it.Status == "duplicate" {
+				stLabel = "[SKIP]"
+			} else if it.Status == "failed" {
+				stLabel = "[ERR]"
+			}
+			cat := strings.TrimSpace(it.CategoryName)
+			if cat == "" {
+				cat = "-"
+			}
+			tagStr := strings.Join(it.Tags, ", ")
+			if tagStr == "" {
+				tagStr = "-"
+			}
+			title := strings.TrimSpace(it.Title)
+			if title == "" {
+				title = it.VideoID
+			}
+			line := fmt.Sprintf("- `%s` **%s** — Thể loại: `%s` | Thẻ: `%s`", stLabel, title, cat, tagStr)
+			if it.Status == "failed" && strings.TrimSpace(it.Error) != "" {
+				line += fmt.Sprintf(" | Lỗi: `%s`", trimRunes(it.Error, 120))
+			} else if strings.TrimSpace(it.WebURL) != "" {
+				line += fmt.Sprintf(" | %s", it.WebURL)
+			}
+			sb.WriteString(line + "\n")
+		}
+	} else {
 		sb.WriteString("```text\n")
 		sb.WriteString("Trạng thái | Thể loại       | Thẻ (Auto-Tag)             | Tiêu đề\n")
 		sb.WriteString("-----------+----------------+----------------------------+--------------------------------\n")
@@ -103,11 +145,9 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 				stLabel, trimRunes(cat, 14), trimRunes(tagStr, 26), trimRunes(it.Title, 32)))
 		}
 		sb.WriteString("```\n")
-		sb.WriteString(fmt.Sprintf("Nghe trực tiếp tại WaveLink: %s", mcpeco.WaveLinkFrontendURL))
-		if err := s.notifier.SendToChannel(pollCtx, chID, sb.String()); err != nil {
-			s.logger.Warn("youtube watcher notify failed", "channel_id", chID, "error", err)
-		}
 	}
+	sb.WriteString(fmt.Sprintf("Nghe trực tiếp tại WaveLink: %s", mcpeco.WaveLinkFrontendURL))
+	return sb.String()
 }
 
 func trimRunes(s string, max int) string {

@@ -1,6 +1,6 @@
 # Mẫu Báo cáo Hạ tầng & Hằng ngày
 
-Mỗi báo cáo < 1.900 ký tự, không emoji Unicode mặc định, bảng bọc trong ```` ```text ... ``` ````, nhãn `[OK]`/`[WARN]`/`[CRIT]`/`[ERR]`.
+Mỗi báo cáo < 1.900 ký tự, không emoji Unicode mặc định, liệt kê từng dòng thân thiện mobile (KHÔNG vẽ bảng), nhãn `[OK]`/`[WARN]`/`[CRIT]`/`[ERR]`. Nếu `MEMORY.md` có quy tắc mới hơn từ Stephen thì ưu tiên theo `MEMORY.md`.
 
 ## Mẫu 1: `/check-server`
 ```markdown
@@ -13,11 +13,7 @@ _Thời điểm: HH:MM (ICT)_
 ## Mẫu 2: `/weather`
 ```markdown
 **[FXZ harness] Thời tiết (<YYYY-MM-DD>)**
-```text
-Khu vực | Hiện tại | Min/Max | Mưa | Trạng thái
---------+----------+---------+-----+------------
-Thủ Đức | 28.5 C   | 25/33 C | 60% | Mưa rào
-```
+- **Thủ Đức**: Hiện tại `28.5 C` | Min/Max `25/33 C` | Mưa `60%` | Mưa rào
 ```
 
 ## Mẫu 5: `/daily-report`, `/morning`, `/evening`
@@ -32,9 +28,5 @@ Thủ Đức | 28.5 C   | 25/33 C | 60% | Mưa rào
 ## Mẫu 8: `/quota`
 ```markdown
 **[FXZ harness] Quota 9Router**
-```text
-Mức    | Provider    | Model                  | Còn lại | Reset (ICT)
--------+-------------+------------------------+---------+------------
-[WARN] | antigravity | gemini-4-hydrogen-high | 45%     | 15:04 05/12
-```
+- `[WARN]` `antigravity` / `gemini-4-hydrogen-high` — Còn lại: `45%` | Reset: `15:04 05/12` (ICT)
 ```

@@ -127,17 +127,20 @@ func (s *Store) ListWatchedPlaylists(ctx context.Context) ([]WatchedPlaylist, er
 	return out, rows.Err()
 }
 
-// IsVideoImported reports whether videoID has already been processed (imported or duplicate).
+// IsVideoImported reports whether videoID has already been processed with a valid WaveLink audio ID.
 func (s *Store) IsVideoImported(ctx context.Context, videoID string) (bool, error) {
-	var status string
-	err := s.db.QueryRowContext(ctx, `SELECT status FROM yt_imported_videos WHERE video_id = ?`, strings.TrimSpace(videoID)).Scan(&status)
+	var (
+		status  string
+		audioID int64
+	)
+	err := s.db.QueryRowContext(ctx, `SELECT status, wavelink_audio_id FROM yt_imported_videos WHERE video_id = ?`, strings.TrimSpace(videoID)).Scan(&status, &audioID)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("check video imported %s: %w", videoID, err)
 	}
-	return status == "imported" || status == "duplicate", nil
+	return (status == "imported" || status == "duplicate") && audioID > 0, nil
 }
 
 // RecordImportedVideo records or updates the WaveLink import result for a YouTube video.

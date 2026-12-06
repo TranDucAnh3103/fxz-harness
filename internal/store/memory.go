@@ -272,3 +272,71 @@ func (s *Store) PruneOldObservations(ctx context.Context, cutoffDate string) (in
 	}
 	return res.RowsAffected()
 }
+
+// OutputStylePrefs captures user formatting preferences learned in SQLite.
+type OutputStylePrefs struct {
+	NoTables bool // true when user prefers line-by-line lists over ASCII/Markdown tables
+}
+
+// GetOutputStylePrefs inspects learned "preference" memories ordered newest-first
+// so the most recent explicit rule wins over older conflicting defaults.
+// Defaults to NoTables=true (mobile-friendly line-by-line list format).
+func (s *Store) GetOutputStylePrefs(ctx context.Context) OutputStylePrefs {
+	prefs := OutputStylePrefs{NoTables: true}
+	if s == nil || s.db == nil {
+		return prefs
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT mem_key, fact
+		FROM learned_memories
+		WHERE category = 'preference'
+		ORDER BY updated_at DESC, id DESC
+		LIMIT 50`)
+	if err != nil {
+		return prefs
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var key, fact string
+		if scanErr := rows.Scan(&key, &fact); scanErr != nil {
+			continue
+		}
+		combined := strings.ToLower(key + " " + fact)
+		if isNoTablePreference(combined) {
+			prefs.NoTables = true
+			return prefs
+		}
+		if isTablePreference(combined) {
+			prefs.NoTables = false
+			return prefs
+		}
+	}
+	return prefs
+}
+
+func isNoTablePreference(s string) bool {
+	for _, kw := range []string{
+		"no_table", "no_tables", "mobile_friendly_list",
+		"không vẽ bảng", "không kẻ bảng", "không dùng bảng",
+		"chỉ liệt kê từng dòng", "liệt kê từng dòng",
+		"no tables", "list only",
+	} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTablePreference(s string) bool {
+	if strings.Contains(s, "không") || strings.Contains(s, "no ") || strings.Contains(s, "never ") {
+		return false
+	}
+	for _, kw := range []string{"use_table", "vẽ bảng", "kẻ bảng", "dạng bảng", "ascii table"} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}

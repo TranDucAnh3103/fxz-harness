@@ -17,6 +17,22 @@ import (
 
 const ytRedirectURI = "http://localhost"
 
+var (
+	youtubeOAuthTokenURL = "https://oauth2.googleapis.com/token"
+	youtubeAPIBaseURL    = "https://www.googleapis.com/youtube/v3"
+	youtubeAtomBaseURL   = "https://www.youtube.com/feeds/videos.xml"
+)
+
+// PlaylistFetchResult summarizes fetched items and source diagnostics for a YouTube playlist.
+type PlaylistFetchResult struct {
+	Title              string             `json:"title"`
+	Items              []YouTubeVideoItem `json:"items"`
+	Source             string             `json:"source"` // "oauth" | "atom_feed"
+	OAuthError         string             `json:"oauth_error,omitempty"`
+	SkippedUnavailable int                `json:"skipped_unavailable"`
+	Truncated          bool               `json:"truncated"`
+}
+
 // YouTubeVideoItem represents a video entry discovered from a public Atom feed or Data API v3 playlist.
 type YouTubeVideoItem struct {
 	VideoID      string `json:"video_id"`
@@ -104,7 +120,7 @@ func (c *YouTubeClient) ExchangeAuthCode(ctx context.Context, rawCodeOrURL strin
 	form.Set("redirect_uri", ytRedirectURI)
 	form.Set("grant_type", "authorization_code")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, youtubeOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +168,7 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 	form.Set("refresh_token", ytCfg.RefreshToken)
 	form.Set("grant_type", "refresh_token")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, youtubeOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", true, err
 	}
@@ -176,7 +192,7 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 }
 
 func (c *YouTubeClient) fetchMyChannelTitle(ctx context.Context, accessToken string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeAPIBaseURL+"/channels?part=snippet&mine=true", nil)
 	if err != nil {
 		return "", err
 	}
@@ -214,7 +230,7 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 	if !configured || tok == "" {
 		return nil, errors.New("chưa kết nối tài khoản YouTube cá nhân (hãy dùng /yt-connect để xác thực OAuth 2.0)")
 	}
-	u := fmt.Sprintf("https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails,status&mine=true&maxResults=%d", limit)
+	u := fmt.Sprintf("%s/playlists?part=snippet,contentDetails,status&mine=true&maxResults=%d", youtubeAPIBaseURL, limit)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -261,100 +277,169 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 // FetchPlaylistItems fetches videos in playlistID using OAuth Data API v3 when connected (supporting private playlists),
 // otherwise falling back to zero-quota public YouTube Atom feed.
 func (c *YouTubeClient) FetchPlaylistItems(ctx context.Context, playlistID string, limit int) (string, []YouTubeVideoItem, error) {
-	if limit <= 0 || limit > 50 {
-		limit = 20
-	}
-	if c.vault != nil {
-		if tok, configured, err := c.fetchAccessToken(ctx); err == nil && configured && tok != "" {
-			items, apiErr := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit)
-			if apiErr == nil {
-				return "", items, nil
-			}
-		}
-	}
-	feedURL := "https://www.youtube.com/feeds/videos.xml?playlist_id=" + url.QueryEscape(strings.TrimSpace(playlistID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	res, err := c.FetchPlaylistItemsDetailed(ctx, playlistID, limit)
 	if err != nil {
 		return "", nil, err
+	}
+	return res.Title, res.Items, nil
+}
+
+// FetchPlaylistItemsDetailed fetches paginated playlist items (up to limit, default 500) via OAuth Data API v3
+// with explicit Atom feed fallback diagnostics when OAuth fails or is unconfigured.
+func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlistID string, limit int) (PlaylistFetchResult, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	var oauthErr string
+	if c.vault != nil {
+		tok, configured, err := c.fetchAccessToken(ctx)
+		if configured && err != nil {
+			oauthErr = err.Error()
+		} else if configured && tok != "" {
+			items, skipped, truncated, apiErr := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit)
+			if apiErr == nil {
+				return PlaylistFetchResult{
+					Items:              items,
+					Source:             "oauth",
+					SkippedUnavailable: skipped,
+					Truncated:          truncated,
+				}, nil
+			}
+			oauthErr = apiErr.Error()
+		}
+	}
+	feedURL := youtubeAtomBaseURL + "?playlist_id=" + url.QueryEscape(strings.TrimSpace(playlistID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
+	if err != nil {
+		return PlaylistFetchResult{}, err
 	}
 	req.Header.Set("User-Agent", "FXZ-Harness/0.4.0")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", nil, fmt.Errorf("fetch youtube atom feed: %w", err)
+		if oauthErr != "" {
+			return PlaylistFetchResult{}, fmt.Errorf("youtube oauth (%s) and atom feed (%w) failed", oauthErr, err)
+		}
+		return PlaylistFetchResult{}, fmt.Errorf("fetch youtube atom feed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if resp.StatusCode >= 300 {
-		return "", nil, fmt.Errorf("youtube playlist feed HTTP %d (nếu là playlist riêng tư cần kết nối /yt-connect)", resp.StatusCode)
+		if oauthErr != "" {
+			return PlaylistFetchResult{}, fmt.Errorf("youtube oauth failed (%s) and atom feed HTTP %d", oauthErr, resp.StatusCode)
+		}
+		return PlaylistFetchResult{}, fmt.Errorf("youtube playlist feed HTTP %d (nếu là playlist riêng tư cần kết nối /yt-connect)", resp.StatusCode)
 	}
 	title, items, err := ParseYouTubeAtomFeed(raw)
 	if err != nil {
-		return "", nil, err
+		return PlaylistFetchResult{}, err
 	}
+	truncated := false
 	if len(items) > limit {
 		items = items[:limit]
+		truncated = true
 	}
-	return title, items, nil
+	return PlaylistFetchResult{
+		Title:      title,
+		Items:      items,
+		Source:     "atom_feed",
+		OAuthError: oauthErr,
+		Truncated:  truncated,
+	}, nil
 }
 
-func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken, playlistID string, limit int) ([]YouTubeVideoItem, error) {
-	u := fmt.Sprintf("https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=%s&maxResults=%d",
-		url.QueryEscape(playlistID), limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("youtube playlistItems HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	var payload struct {
-		Items []struct {
-			Snippet struct {
-				Title                  string `json:"title"`
-				PublishedAt            string `json:"publishedAt"`
-				VideoOwnerChannelTitle string `json:"videoOwnerChannelTitle"`
-				ChannelTitle           string `json:"channelTitle"`
-				ResourceID             struct {
+func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken, playlistID string, limit int) ([]YouTubeVideoItem, int, bool, error) {
+	const maxPages = 20
+	out := make([]YouTubeVideoItem, 0, min(limit, 50))
+	seen := make(map[string]bool)
+	pageToken := ""
+	skippedUnavailable := 0
+	truncated := false
+
+	for page := 0; page < maxPages && len(out) < limit; page++ {
+		pageSize := 50
+		if rem := limit - len(out); rem < pageSize {
+			pageSize = rem
+		}
+		u := fmt.Sprintf("%s/playlistItems?part=snippet,contentDetails&playlistId=%s&maxResults=%d",
+			youtubeAPIBaseURL, url.QueryEscape(strings.TrimSpace(playlistID)), pageSize)
+		if pageToken != "" {
+			u += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, skippedUnavailable, false, err
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, skippedUnavailable, false, err
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			return nil, skippedUnavailable, false, fmt.Errorf("youtube playlistItems HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		var payload struct {
+			NextPageToken string `json:"nextPageToken"`
+			Items         []struct {
+				Snippet struct {
+					Title                  string `json:"title"`
+					PublishedAt            string `json:"publishedAt"`
+					VideoOwnerChannelTitle string `json:"videoOwnerChannelTitle"`
+					ChannelTitle           string `json:"channelTitle"`
+					ResourceID             struct {
+						VideoID string `json:"videoId"`
+					} `json:"resourceId"`
+				} `json:"snippet"`
+				ContentDetails struct {
 					VideoID string `json:"videoId"`
-				} `json:"resourceId"`
-			} `json:"snippet"`
-			ContentDetails struct {
-				VideoID string `json:"videoId"`
-			} `json:"contentDetails"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	out := make([]YouTubeVideoItem, 0, len(payload.Items))
-	for _, it := range payload.Items {
-		vid := it.ContentDetails.VideoID
-		if vid == "" {
-			vid = it.Snippet.ResourceID.VideoID
+				} `json:"contentDetails"`
+			} `json:"items"`
 		}
-		if vid == "" || it.Snippet.Title == "Deleted video" || it.Snippet.Title == "Private video" {
-			continue
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			return nil, skippedUnavailable, false, err
 		}
-		ch := it.Snippet.VideoOwnerChannelTitle
-		if ch == "" {
-			ch = it.Snippet.ChannelTitle
+		for _, it := range payload.Items {
+			vid := strings.TrimSpace(it.ContentDetails.VideoID)
+			if vid == "" {
+				vid = strings.TrimSpace(it.Snippet.ResourceID.VideoID)
+			}
+			if vid == "" || it.Snippet.Title == "Deleted video" || it.Snippet.Title == "Private video" {
+				skippedUnavailable++
+				continue
+			}
+			if seen[vid] {
+				continue
+			}
+			seen[vid] = true
+			ch := it.Snippet.VideoOwnerChannelTitle
+			if ch == "" {
+				ch = it.Snippet.ChannelTitle
+			}
+			out = append(out, YouTubeVideoItem{
+				VideoID:      vid,
+				Title:        it.Snippet.Title,
+				ChannelTitle: ch,
+				PublishedAt:  it.Snippet.PublishedAt,
+				URL:          "https://www.youtube.com/watch?v=" + vid,
+			})
+			if len(out) >= limit {
+				break
+			}
 		}
-		out = append(out, YouTubeVideoItem{
-			VideoID:      vid,
-			Title:        it.Snippet.Title,
-			ChannelTitle: ch,
-			PublishedAt:  it.Snippet.PublishedAt,
-			URL:          "https://www.youtube.com/watch?v=" + vid,
-		})
+		if payload.NextPageToken == "" {
+			pageToken = ""
+			break
+		}
+		pageToken = payload.NextPageToken
 	}
-	return out, nil
+	if pageToken != "" && len(out) >= limit {
+		truncated = true
+	}
+	return out, skippedUnavailable, truncated, nil
 }
 
 // ParseYouTubeAtomFeed parses YouTube's public playlist Atom XML feed.
