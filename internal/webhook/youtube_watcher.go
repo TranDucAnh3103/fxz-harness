@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpeco"
+	"github.com/tranducanh3103/harness-agent/internal/pkg/textutil"
 	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
@@ -147,7 +148,7 @@ func formatYouTubeSyncMessage(items []mcpeco.SyncResult, prefs store.OutputStyle
 		sb.WriteString("```\n")
 	}
 	sb.WriteString(fmt.Sprintf("Nghe trực tiếp tại WaveLink: %s", mcpeco.WaveLinkFrontendURL))
-	return sb.String()
+	return textutil.LimitDiscordLinkEmbeds(sb.String(), 1)
 }
 
 func trimRunes(s string, max int) string {
