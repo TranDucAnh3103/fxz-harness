@@ -508,6 +508,111 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			})
 		},
 	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "state_set_fact",
+		Description: "Save/update invariant fact (fixed port, path, service, URL); syncs FACTS.md. Never store secrets.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"key", "value"},
+			"properties": map[string]any{
+				"category": map[string]any{"type": "string", "description": "ports|host|paths|services|containers|urls|infra"},
+				"key":      map[string]any{"type": "string", "description": "snake_case key"},
+				"value":    map[string]any{"type": "string", "description": "Invariant value"},
+				"note":     map[string]any{"type": "string", "description": "Optional context"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Category string `json:"category"`
+				Key      string `json:"key"`
+				Value    string `json:"value"`
+				Note     string `json:"note"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			fact, err := st.UpsertStaticFact(ctx, in.Category, in.Key, in.Value, in.Note)
+			if err != nil {
+				return "", err
+			}
+			var syncErr string
+			if syncer != nil {
+				if err := syncer.SyncStaticFacts(ctx, st); err != nil {
+					syncErr = err.Error()
+				}
+			}
+			return marshalJSON(map[string]any{
+				"fact":         fact,
+				"facts_synced": syncErr == "",
+				"sync_error":   syncErr,
+			})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "state_get_facts",
+		Description: "Query saved static facts (ports, paths, services, URLs) from SQLite.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"category": map[string]any{"type": "string", "description": "Optional category filter"},
+				"query":    map[string]any{"type": "string", "description": "Optional substring query"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Category string `json:"category"`
+				Query    string `json:"query"`
+			}
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
+			facts, err := st.ListStaticFacts(ctx, in.Category, in.Query)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"count": len(facts), "facts": facts})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "state_delete_fact",
+		Description: "Delete obsolete static fact and sync FACTS.md.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"key"},
+			"properties": map[string]any{
+				"key": map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Key string `json:"key"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			removed, err := st.DeleteStaticFact(ctx, in.Key)
+			if err != nil {
+				return "", err
+			}
+			var syncErr string
+			if removed && syncer != nil {
+				if err := syncer.SyncStaticFacts(ctx, st); err != nil {
+					syncErr = err.Error()
+				}
+			}
+			return marshalJSON(map[string]any{
+				"key":          in.Key,
+				"removed":      removed,
+				"facts_synced": syncErr == "",
+				"sync_error":   syncErr,
+			})
+		},
+	})
 }
 
 // NewServer constructs a configured SQLite State MCP stdio server without filesystem memory sync.
