@@ -15,6 +15,8 @@ func TestCompactWaveLinkAudioListJSON(t *testing.T) {
 				"title": "Go Concurrency",
 				"youtube_id": "abc123",
 				"web_url": "https://wavelink-audio-app.zhost.education/player/42",
+				"stream_url": "https://cdn.example/very-long-stream-url",
+				"thumbnail_url": "https://i.ytimg.com/vi/abc123/hqdefault.jpg",
 				"description": "` + longDesc + `",
 				"transcript": "` + longDesc + `",
 				"lyrics": "",
@@ -32,10 +34,11 @@ func TestCompactWaveLinkAudioListJSON(t *testing.T) {
 	if !strings.Contains(out, `"Go Concurrency"`) || !strings.Contains(out, `"abc123"`) || !strings.Contains(out, `"total":1`) {
 		t.Fatalf("essential fields lost: %s", out)
 	}
-	if strings.Contains(out, "extra_null") || strings.Contains(out, `"lyrics"`) || strings.Contains(out, `"tags"`) {
-		t.Fatalf("expected null/empty fields stripped: %s", out)
+	if strings.Contains(out, "extra_null") || strings.Contains(out, `"lyrics"`) || strings.Contains(out, `"tags"`) ||
+		strings.Contains(out, "thumbnail_url") || strings.Contains(out, "stream_url") || strings.Contains(out, `"description"`) {
+		t.Fatalf("expected non-essential/empty fields stripped: %s", out)
 	}
 	if strings.Contains(out, longDesc) {
-		t.Fatalf("expected description/transcript truncated: %s", out)
+		t.Fatalf("expected description/transcript removed: %s", out)
 	}
 }

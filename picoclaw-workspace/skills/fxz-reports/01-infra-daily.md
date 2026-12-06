@@ -16,13 +16,16 @@ _Thời điểm: HH:MM (ICT)_
 - **Thủ Đức**: Hiện tại `28.5 C` | Min/Max `25/33 C` | Mưa `60%` | Mưa rào
 ```
 
-## Mẫu 5: `/daily-report`, `/morning`, `/evening`
+## Mẫu 5: `/daily-report`, `/morning`, `/evening` (hoặc `"report sáng/chiều/hôm nay"`)
+BẮT BUỘC gọi đồng thời các công cụ MCP liên quan (Thời tiết, Lark Base `Học kỳ IV`, Jira, `9Router` quota, WaveLink/MemoStack stats, và VPS `homeserver310306` + Tunnels) để điền đủ tất cả mục bên dưới; mục nào trống hoặc lỗi API phải ghi rõ trạng thái, không chỉ báo cáo riêng VPS:
 ```markdown
-**[FXZ harness] Bản tin <Sáng/Tối/Ngày> — <YYYY-MM-DD>**
-1. Thời tiết: ...
-2. Lark Base (`Học kỳ IV`): ...
-3. Jira: ...
-4. `homeserver310306`: RAM `<avail>/<total> MiB`, Load `<load_avg>`, `/` `<disk_pct>%`, Services `<N/M>`. Tunnels: WaveLink/MemoStack/NodePilot.
+**[FXZ harness] Bản tin <Sáng/Chiều/Tối/Ngày> — <YYYY-MM-DD>**
+1. Thời tiết: Thủ Đức `<temp>`, `<condition>`
+2. Lark Base (`Học kỳ IV`): `<summary hoặc Không có deadline gấp>`
+3. Jira: `<summary các issue đang mở/ưu tiên hoặc Không có issue mới>`
+4. `homeserver310306`: RAM `<avail>/<total> MiB`, Load `<load_avg>`, `/` `<disk_pct>%`, Services `<N/M>`.
+   - Tunnels: WaveLink `...` | MemoStack `<...>` | NodePilot `<...>`
+5. Hệ sinh thái & Quota AI: WaveLink `<số bài>` | MemoStack `<số note>` | 9Router `<mức quota thấp nhất>`
 ```
 
 ## Mẫu 8: `/quota`
