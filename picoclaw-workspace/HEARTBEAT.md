@@ -1,11 +1,7 @@
-# HEARTBEAT.md — Giám sát Sức khỏe Định kỳ
+# HEARTBEAT.md
 
-Báo cáo buổi sáng (`06:00`) và cuối ngày (`18:30`) do Cron jobs đảm nhiệm gửi thẳng vào `#daily-report` (`1578719025687433308`).
-
-Ở mỗi lượt Heartbeat nền:
+Báo cáo `06:00` & `18:30` do Cron gửi `#daily-report` (`1578719025687433308`).
+Mỗi lượt Heartbeat:
 1. Gọi `sys_get_vitals(include_services=true, include_docker=false)`.
-2. Chỉ phát cảnh báo nếu phát hiện bất thường nghiêm trọng:
-   - Bất kỳ dịch vụ lõi nào (`9router.service`, `picoclaw.service`, `webhook-bridge.service`, `mysql.service`, `hscc-api.service`, `tunnel-*`) bị `inactive` / `failed`, HOẶC
-   - `ram_avail_mib < 300`, HOẶC
-   - `disk_root_used_pct > 85`.
-3. Nếu mọi thứ ổn định, chỉ trả về đúng `HEARTBEAT_OK`.
+2. Chỉ cảnh báo nếu `9router.service`, `picoclaw.service`, `webhook-bridge.service`, `mysql.service`, `hscc-api.service`, hoặc `tunnel-*` bị `inactive`/`failed`, HOẶC `ram_avail_mib < 300`, HOẶC `disk_root_used_pct > 85`.
+3. Ổn định → trả đúng `HEARTBEAT_OK`.

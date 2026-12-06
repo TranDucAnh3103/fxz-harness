@@ -20,13 +20,15 @@ const WaveLinkFrontendURL = "https://wavelink-audio-app.zhost.education/home"
 
 // WaveLinkImportResult summarizes the result of calling WaveLink's import-youtube API.
 type WaveLinkImportResult struct {
-	Duplicate bool   `json:"duplicate"`
-	Message   string `json:"message,omitempty"`
-	AudioID   int64  `json:"audio_id"`
-	Title     string `json:"title"`
-	Author    string `json:"author"`
-	Duration  string `json:"duration,omitempty"`
-	WebURL    string `json:"web_url"`
+	Duplicate    bool     `json:"duplicate"`
+	Message      string   `json:"message,omitempty"`
+	AudioID      int64    `json:"audio_id"`
+	Title        string   `json:"title"`
+	Author       string   `json:"author"`
+	Duration     string   `json:"duration,omitempty"`
+	CategoryName string   `json:"category_name,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	WebURL       string   `json:"web_url"`
 }
 
 // WaveLinkClient communicates with WaveLink Go backend on 127.0.0.1:8080.
@@ -148,10 +150,12 @@ func (c *WaveLinkClient) doRequest(ctx context.Context, method, path string, bod
 	return raw, nil
 }
 
-// ImportYouTube imports a YouTube video URL into WaveLink via /api/v1/audios/import-youtube.
+// ImportYouTube imports a YouTube video URL into WaveLink via /api/v1/audios/import-youtube
+// with WaveLink's built-in autoClassify story/tag classifier always enabled.
 func (c *WaveLinkClient) ImportYouTube(ctx context.Context, youtubeURL string, categoryID uint, tags []string) (WaveLinkImportResult, error) {
 	payload := map[string]any{
-		"url": strings.TrimSpace(youtubeURL),
+		"url":          strings.TrimSpace(youtubeURL),
+		"autoClassify": true,
 	}
 	if categoryID > 0 {
 		payload["categoryId"] = categoryID
@@ -191,7 +195,109 @@ func (c *WaveLinkClient) ImportYouTube(ctx context.Context, youtubeURL string, c
 	if res.Duration == "" {
 		res.Duration, _ = audioMap["formatted_duration"].(string)
 	}
+	res.CategoryName = extractCategoryName(audioMap)
+	res.Tags = extractTagNames(audioMap)
+	if res.AudioID > 0 {
+		res.WebURL = fmt.Sprintf("https://wavelink-audio-app.zhost.education/player/%d", res.AudioID)
+	}
+	// Fallback: if WaveLink returned an imported audio without tags, invoke its built-in reclassify endpoint.
+	if !res.Duplicate && res.AudioID > 0 && len(res.Tags) == 0 {
+		if recls, reErr := c.ReclassifyAudio(ctx, res.AudioID); reErr == nil {
+			if recls.CategoryName != "" {
+				res.CategoryName = recls.CategoryName
+			}
+			if len(recls.Tags) > 0 {
+				res.Tags = recls.Tags
+			}
+		}
+	}
 	return res, nil
+}
+
+// ReclassifyAudio invokes WaveLink's built-in story classifier to assign category and tags to an audio.
+func (c *WaveLinkClient) ReclassifyAudio(ctx context.Context, audioID int64) (WaveLinkImportResult, error) {
+	if audioID <= 0 {
+		return WaveLinkImportResult{}, errors.New("audio_id must be positive")
+	}
+	payload := map[string]any{
+		"applyCategory": true,
+		"applyTags":     true,
+		"mergeExisting": false,
+	}
+	raw, err := c.doRequest(ctx, http.MethodPost, fmt.Sprintf("/api/v1/audios/%d/reclassify", audioID), payload, true)
+	if err != nil {
+		return WaveLinkImportResult{}, err
+	}
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return WaveLinkImportResult{}, err
+	}
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		data = env
+	}
+	audioMap, _ := data["audio"].(map[string]any)
+	if audioMap == nil {
+		audioMap = data
+	}
+	res := WaveLinkImportResult{
+		AudioID:      audioID,
+		CategoryName: extractCategoryName(audioMap),
+		Tags:         extractTagNames(audioMap),
+		WebURL:       fmt.Sprintf("https://wavelink-audio-app.zhost.education/player/%d", audioID),
+	}
+	res.Title, _ = audioMap["title"].(string)
+	res.Author, _ = audioMap["author"].(string)
+	return res, nil
+}
+
+func extractCategoryName(audioMap map[string]any) string {
+	if v, ok := audioMap["categoryName"].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if v, ok := audioMap["category_name"].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if cat, ok := audioMap["category"].(map[string]any); ok {
+		if v, ok := cat["name"].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func extractTagNames(audioMap map[string]any) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[strings.ToLower(s)] {
+			seen[strings.ToLower(s)] = true
+			out = append(out, s)
+		}
+	}
+	for _, key := range []string{"tagNames", "tag_names"} {
+		if arr, ok := audioMap[key].([]any); ok {
+			for _, it := range arr {
+				if s, ok := it.(string); ok {
+					add(s)
+				}
+			}
+		}
+	}
+	if arr, ok := audioMap["tags"].([]any); ok {
+		for _, it := range arr {
+			switch v := it.(type) {
+			case string:
+				add(v)
+			case map[string]any:
+				if name, ok := v["name"].(string); ok {
+					add(name)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ListAudios lists audios in WaveLink filtered by optional search query and limit.

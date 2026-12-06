@@ -26,7 +26,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	// --- MemoStack (5 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_list_accounts",
-		Description: "List connected MemoStack account aliases (passwords never exposed).",
+		Description: "List MemoStack accounts (redacted).",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(_ context.Context, _ json.RawMessage) (string, error) {
 			accs, err := v.ListMemoAccountsSafe()
@@ -39,11 +39,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_list_notes",
-		Description: "List MemoStack notes (sensitive passwords/keys automatically masked with link to web app).",
+		Description: "List MemoStack notes (secrets masked).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"account": map[string]any{"type": "string", "description": "Optional account alias/email."},
+				"account": map[string]any{"type": "string", "description": "Alias/email."},
 				"query":   map[string]any{"type": "string"},
 				"tag":     map[string]any{"type": "string"},
 				"limit":   map[string]any{"type": "integer"},
@@ -67,14 +67,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_search_notes",
-		Description: "Search MemoStack notes using semantic AI search or keyword search (sensitive secrets auto-masked).",
+		Description: "Search MemoStack notes (semantic/keyword; secrets masked).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"query"},
 			"properties": map[string]any{
 				"account": map[string]any{"type": "string"},
 				"query":   map[string]any{"type": "string"},
-				"mode":    map[string]any{"type": "string", "description": "semantic (default) or keyword."},
+				"mode":    map[string]any{"type": "string", "description": "semantic|keyword"},
 				"limit":   map[string]any{"type": "integer"},
 			},
 		},
@@ -101,7 +101,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_get_note",
-		Description: "Read a specific MemoStack note by ID (automatically hides passwords/tokens and provides web link).",
+		Description: "Read MemoStack note by ID (secrets masked).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"id"},
@@ -128,7 +128,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_create_note",
-		Description: "Create a new note directly in MemoStack from Discord.",
+		Description: "Create MemoStack note.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"title", "content"},
@@ -160,7 +160,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	// --- YouTube + WaveLink (8 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_list_my_playlists",
-		Description: "List public, unlisted, and private playlists from the connected YouTube OAuth account.",
+		Description: "List user YouTube OAuth playlists.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -182,12 +182,12 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_watch_playlist",
-		Description: "Add a YouTube playlist (URL or ID) to automatic watching for WaveLink auto-import.",
+		Description: "Watch YouTube playlist for WaveLink auto-import.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"playlist"},
 			"properties": map[string]any{
-				"playlist":          map[string]any{"type": "string", "description": "YouTube playlist URL or PL... ID."},
+				"playlist":          map[string]any{"type": "string", "description": "Playlist URL or ID"},
 				"title":             map[string]any{"type": "string"},
 				"notify_channel_id": map[string]any{"type": "string"},
 			},
@@ -223,7 +223,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_unwatch_playlist",
-		Description: "Stop watching a YouTube playlist for WaveLink auto-import.",
+		Description: "Unwatch YouTube playlist.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"playlist"},
@@ -248,7 +248,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_list_watched",
-		Description: "List watched YouTube playlists and recently auto-imported videos in WaveLink.",
+		Description: "List watched YouTube playlists and recent WaveLink imports.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			pls, err := st.ListWatchedPlaylists(ctx)
@@ -276,11 +276,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_sync_now",
-		Description: "Immediately scan watched YouTube playlists and import any new videos into WaveLink.",
+		Description: "Scan watched YouTube playlists and import new videos into WaveLink.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"playlist": map[string]any{"type": "string", "description": "Optional single playlist ID/URL; empty syncs all watched."},
+				"playlist": map[string]any{"type": "string", "description": "Optional playlist ID/URL"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -298,7 +298,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "wl_list_audios",
-		Description: "List audios stored in WaveLink Audio App.",
+		Description: "List WaveLink audios.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -322,7 +322,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "wl_import_youtube",
-		Description: "Import a specific YouTube video URL directly into WaveLink.",
+		Description: "Import YouTube video into WaveLink (auto-tag).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"url"},
@@ -350,8 +350,33 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	})
 
 	srv.Register(mcpproto.Tool{
+		Name:        "wl_reclassify_audio",
+		Description: "Auto-tag/classify existing WaveLink audio ID.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"audio_id"},
+			"properties": map[string]any{
+				"audio_id": map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				AudioID int64 `json:"audio_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			res, err := wl.ReclassifyAudio(ctx, in.AudioID)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(res)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
 		Name:        "wl_get_stats",
-		Description: "Get WaveLink library statistics (audios, episodes, users, categories).",
+		Description: "Get WaveLink library stats.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			data, err := wl.GetStats(ctx)
@@ -365,7 +390,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	// --- NodePilot + VPS Control (6 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "np_overview",
-		Description: "Get live NodePilot overview: Root session unlock state, systemd services, Docker containers/images, managed targets, and Cloudflare tunnel URLs.",
+		Description: "NodePilot overview: Root lock, systemd, Docker, targets, tunnels.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			ov, err := np.Overview(ctx)
@@ -378,7 +403,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "np_metrics_history",
-		Description: "Get historical CPU/RAM/Disk metric samples recorded by NodePilot hscc.db.",
+		Description: "NodePilot CPU/RAM/Disk metric history.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -400,7 +425,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "np_audit_and_boot_history",
-		Description: "Get NodePilot audit_events, task_executions, and VPS power-recovery/boot_events history.",
+		Description: "NodePilot audit, task, and boot history.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -422,7 +447,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "np_service_logs",
-		Description: "Read recent log lines for an allowlisted systemd unit or Docker container.",
+		Description: "Read NodePilot allowlisted systemd/Docker logs.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"target"},
@@ -449,15 +474,15 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "vps_control_service",
-		Description: "ROOT-GATED: start, stop, or restart an allowlisted systemd service or Docker container (requires active 30-day PIN session or 6-digit pin).",
+		Description: "ROOT-GATED (30d session/PIN): start/stop/restart allowlisted systemd/Docker.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind", "target", "action"},
 			"properties": map[string]any{
-				"kind":   map[string]any{"type": "string", "description": "systemd or docker"},
+				"kind":   map[string]any{"type": "string", "description": "systemd|docker"},
 				"target": map[string]any{"type": "string"},
-				"action": map[string]any{"type": "string", "description": "start, stop, or restart"},
-				"pin":    map[string]any{"type": "string", "description": "Optional 6-digit Root PIN if session is not unlocked."},
+				"action": map[string]any{"type": "string", "description": "start|stop|restart"},
+				"pin":    map[string]any{"type": "string", "description": "6-digit Root PIN"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -480,14 +505,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "vps_control_stack",
-		Description: "ROOT-GATED: start, restart, or redeploy an entire VPS project stack (memostack, wavelink, nodepilot, tunnels, all) after power loss (requires active 30-day PIN session or 6-digit pin).",
+		Description: "ROOT-GATED (PIN): start/restart/redeploy stack (memostack, wavelink, nodepilot, tunnels, all).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"stack", "action"},
 			"properties": map[string]any{
-				"stack":  map[string]any{"type": "string", "description": "memostack, wavelink, nodepilot, tunnels, or all"},
-				"action": map[string]any{"type": "string", "description": "start, restart, or redeploy (wavelink)"},
-				"pin":    map[string]any{"type": "string", "description": "Optional 6-digit Root PIN if session is not unlocked."},
+				"stack":  map[string]any{"type": "string", "description": "memostack|wavelink|nodepilot|tunnels|all"},
+				"action": map[string]any{"type": "string", "description": "start|restart|redeploy"},
+				"pin":    map[string]any{"type": "string", "description": "6-digit Root PIN"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -507,17 +532,130 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 		},
 	})
 
-	// --- 9Router Quota (1 tool) ---
+	// --- 9Router Quota & Provider Onboarding (5 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "router_get_quota",
-		Description: "Check live remaining quota percentages and status tier (ok/yellow/red) for 9Router AI providers (e.g., Antigravity gemini-4-hydrogen).",
+		Description: "Check 9Router provider quota & tier.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			items, err := nr.FetchAllQuotas(ctx)
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"count": len(items), "quotas": items})
+			return marshalJSON(map[string]any{"count": len(items), "quotas": items, "dashboard_url": NineRouterTailscaleURL})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "router_list_providers",
+		Description: "List 9Router-Go provider connections & Tailscale dashboard URL.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
+			conns, err := nr.ListConnections(ctx)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{
+				"count":         len(conns),
+				"connections":   conns,
+				"dashboard_url": NineRouterTailscaleURL,
+			})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "router_start_oauth",
+		Description: "Start 9Router-Go OAuth/Device login (antigravity, claude, codex, etc.). Returns auth URL.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"provider"},
+			"properties": map[string]any{
+				"provider":   map[string]any{"type": "string", "description": "antigravity|agy-acp|gemini-cli|claude|codex|xai|cline|github|kiro|kimi|qoder|glm|minimax-code|nous"},
+				"channel_id": map[string]any{"type": "string", "description": "Discord channel ID"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Provider  string `json:"provider"`
+				ChannelID string `json:"channel_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if res, err := callInternalBridge(ctx, "/internal/vault/router/oauth-start", map[string]any{
+				"provider":   in.Provider,
+				"channel_id": in.ChannelID,
+			}); err == nil {
+				return string(res), nil
+			}
+			info, err := nr.StartOAuth(ctx, in.Provider)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(info)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "router_complete_oauth",
+		Description: "Complete 9Router-Go OAuth from callback URL or code.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"callback_url"},
+			"properties": map[string]any{
+				"provider":     map[string]any{"type": "string", "description": "Provider ID (optional)"},
+				"callback_url": map[string]any{"type": "string", "description": "Callback URL or code"},
+				"session_id":   map[string]any{"type": "string", "description": "OAuth session_id"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Provider    string `json:"provider"`
+				CallbackURL string `json:"callback_url"`
+				SessionID   string `json:"session_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if res, err := callInternalBridge(ctx, "/internal/vault/router/oauth-finish", map[string]any{
+				"provider":     in.Provider,
+				"callback_url": in.CallbackURL,
+				"session_id":   in.SessionID,
+			}); err == nil {
+				return string(res), nil
+			}
+			out, err := nr.CompleteOAuth(ctx, in.Provider, "", in.CallbackURL, "", "", "")
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(out)
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "router_manage_connection",
+		Description: "Test, enable, disable, or delete 9Router-Go connection by ID.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"connection_id", "action"},
+			"properties": map[string]any{
+				"connection_id": map[string]any{"type": "string"},
+				"action":        map[string]any{"type": "string", "enum": []string{"test", "enable", "disable", "delete"}},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				ConnectionID string `json:"connection_id"`
+				Action       string `json:"action"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			out, err := nr.ManageConnection(ctx, in.ConnectionID, in.Action)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(out)
 		},
 	})
 
@@ -526,14 +664,17 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 // SyncResult describes a single newly discovered and WaveLink-imported video.
 type SyncResult struct {
-	PlaylistID      string `json:"playlist_id"`
-	PlaylistTitle   string `json:"playlist_title"`
-	VideoID         string `json:"video_id"`
-	Title           string `json:"title"`
-	ChannelTitle    string `json:"channel_title"`
-	WaveLinkAudioID int64  `json:"wavelink_audio_id"`
-	Status          string `json:"status"`
-	Error           string `json:"error,omitempty"`
+	PlaylistID      string   `json:"playlist_id"`
+	PlaylistTitle   string   `json:"playlist_title"`
+	VideoID         string   `json:"video_id"`
+	Title           string   `json:"title"`
+	ChannelTitle    string   `json:"channel_title"`
+	WaveLinkAudioID int64    `json:"wavelink_audio_id"`
+	CategoryName    string   `json:"category_name,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	WebURL          string   `json:"web_url,omitempty"`
+	Status          string   `json:"status"`
+	Error           string   `json:"error,omitempty"`
 }
 
 // SyncYouTubePlaylists scans watched playlists (or a single playlistFilter) and imports new videos into WaveLink.
@@ -584,7 +725,7 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 				}
 			}
 
-			impRes, impErr := wl.ImportYouTube(ctx, item.URL, 0, []string{"youtube-auto"})
+			impRes, impErr := wl.ImportYouTube(ctx, item.URL, 0, nil)
 			rec := store.ImportedVideo{
 				VideoID:      item.VideoID,
 				PlaylistID:   pl.PlaylistID,
@@ -608,11 +749,17 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 				rec.WaveLinkAudioID = impRes.AudioID
 				sr.Status = "duplicate"
 				sr.WaveLinkAudioID = impRes.AudioID
+				sr.CategoryName = impRes.CategoryName
+				sr.Tags = impRes.Tags
+				sr.WebURL = impRes.WebURL
 			} else {
 				rec.Status = "imported"
 				rec.WaveLinkAudioID = impRes.AudioID
 				sr.Status = "imported"
 				sr.WaveLinkAudioID = impRes.AudioID
+				sr.CategoryName = impRes.CategoryName
+				sr.Tags = impRes.Tags
+				sr.WebURL = impRes.WebURL
 			}
 			_ = st.RecordImportedVideo(ctx, rec)
 			results = append(results, sr)

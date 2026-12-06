@@ -15,13 +15,13 @@ import (
 func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[string]string) {
 	srv.Register(mcpproto.Tool{
 		Name:        "git_get_pr_metadata",
-		Description: "Fetch concise GitHub PR or GitLab MR metadata.",
+		Description: "Fetch GitHub PR / GitLab MR metadata.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"provider", "repo", "pr_number"},
 			"properties": map[string]any{
 				"provider":  map[string]any{"type": "string", "enum": []string{"github", "gitlab"}},
-				"repo":      map[string]any{"type": "string", "description": "owner/repo or GitLab project path"},
+				"repo":      map[string]any{"type": "string", "description": "owner/repo or path"},
 				"pr_number": map[string]any{"type": "integer"},
 			},
 		},
@@ -47,7 +47,7 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 
 	srv.Register(mcpproto.Tool{
 		Name:        "git_get_pr_diff",
-		Description: "Fetch PR/MR unified diff with lockfiles, minified assets, and binaries stripped and size capped.",
+		Description: "Fetch PR/MR diff (lockfiles/binaries stripped, size capped).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"provider", "repo", "pr_number"},
@@ -55,7 +55,7 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 				"provider":  map[string]any{"type": "string", "enum": []string{"github", "gitlab"}},
 				"repo":      map[string]any{"type": "string"},
 				"pr_number": map[string]any{"type": "integer"},
-				"max_bytes": map[string]any{"type": "integer", "description": "Optional diff byte budget (default 12000)"},
+				"max_bytes": map[string]any{"type": "integer", "description": "Default 12000"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -81,7 +81,7 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 
 	srv.Register(mcpproto.Tool{
 		Name:        "sys_get_vitals",
-		Description: "Read homeserver310306 CPU load, RAM/Swap, disk usage, systemd services, and Docker container statuses.",
+		Description: "Read homeserver310306 CPU, RAM/Swap, disk, systemd & Docker status.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -109,7 +109,7 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 
 	srv.Register(mcpproto.Tool{
 		Name:        "sys_get_tunnel_urls",
-		Description: "Read current Cloudflare Quick Tunnel URLs from homeserver310306 tunnel log files.",
+		Description: "Read Cloudflare Quick Tunnel URLs on homeserver310306.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
@@ -122,14 +122,14 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 	weatherClient := NewWeatherClient(nil)
 	srv.Register(mcpproto.Tool{
 		Name:        "sys_get_weather",
-		Description: "Fetch free Open-Meteo weather forecast (Asia/Ho_Chi_Minh). Defaults to Thủ Đức and Quận 1, TP.HCM.",
+		Description: "Open-Meteo weather forecast (Asia/Ho_Chi_Minh; default Thủ Đức, Quận 1).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"locations": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "string"},
-					"description": "Optional list of cities/districts (defaults to Thủ Đức & Quận 1, TP.HCM).",
+					"description": "City/district list",
 				},
 			},
 		},

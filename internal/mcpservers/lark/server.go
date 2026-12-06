@@ -15,17 +15,17 @@ import (
 func RegisterTools(srv *mcpproto.Server, client *Client) {
 	srv.Register(mcpproto.Tool{
 		Name:        "lark_get_schedule",
-		Description: "Fetch Lark calendar events converted to Asia/Ho_Chi_Minh local time (max 14 days).",
+		Description: "Fetch Lark calendar events (ICT, max 14d).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"start_date": map[string]any{
 					"type":        "string",
-					"description": "Start date YYYY-MM-DD (defaults to today in Asia/Ho_Chi_Minh).",
+					"description": "YYYY-MM-DD (default today ICT)",
 				},
 				"end_date": map[string]any{
 					"type":        "string",
-					"description": "End date YYYY-MM-DD (defaults to start_date).",
+					"description": "YYYY-MM-DD",
 				},
 			},
 		},
@@ -64,17 +64,17 @@ func RegisterTools(srv *mcpproto.Server, client *Client) {
 
 	srv.Register(mcpproto.Tool{
 		Name:        "lark_list_tasks",
-		Description: "List personal Lark tasks with pre-filtered fields and Asia/Ho_Chi_Minh due dates.",
+		Description: "List personal Lark tasks (ICT due dates).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"completed": map[string]any{
 					"type":        "boolean",
-					"description": "Whether to return completed tasks (default: false).",
+					"description": "Default false",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Max tasks to return (1-25, default: 20).",
+					"description": "1-25 (default 20)",
 				},
 			},
 		},
@@ -102,13 +102,13 @@ func RegisterTools(srv *mcpproto.Server, client *Client) {
 
 	srv.Register(mcpproto.Tool{
 		Name:        "lark_list_bitable_tables",
-		Description: "List tables in the configured Lark Wiki Bitable (independent of view).",
+		Description: "List Lark Wiki Bitable tables.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"wiki_token": map[string]any{
 					"type":        "string",
-					"description": "Optional Wiki node token override.",
+					"description": "Wiki node token",
 				},
 			},
 		},
@@ -135,25 +135,25 @@ func RegisterTools(srv *mcpproto.Server, client *Client) {
 
 	srv.Register(mcpproto.Tool{
 		Name:        "lark_get_study_schedule",
-		Description: "Fetch study schedule rows from Lark Wiki Bitable dynamically by date range (Asia/Ho_Chi_Minh).",
+		Description: "Fetch study schedule rows from Lark Bitable by date range (ICT).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"start_date": map[string]any{
 					"type":        "string",
-					"description": "Start date YYYY-MM-DD (defaults to today in Asia/Ho_Chi_Minh).",
+					"description": "YYYY-MM-DD (default today ICT)",
 				},
 				"end_date": map[string]any{
 					"type":        "string",
-					"description": "End date YYYY-MM-DD (defaults to start_date).",
+					"description": "YYYY-MM-DD",
 				},
 				"table_id": map[string]any{
 					"type":        "string",
-					"description": "Optional Bitable table_id override.",
+					"description": "Bitable table_id",
 				},
 				"table_name": map[string]any{
 					"type":        "string",
-					"description": "Optional Bitable table name match (e.g. Học kỳ IV).",
+					"description": "Table name (e.g. Học kỳ IV)",
 				},
 			},
 		},

@@ -23,18 +23,37 @@ type pendingMemoLink struct {
 	ExpiresAt time.Time
 }
 
-// LinkPortal serves one-time Tailscale web confirmation links for passwordless Google-account MemoStack linking.
+type pendingRouterOAuth struct {
+	SessionID    string
+	Provider     string
+	FlowType     string
+	AuthURL      string
+	RedirectURI  string
+	State        string
+	CodeVerifier string
+	DeviceCode   string
+	UserCode     string
+	ChannelID    string
+	Completed    bool
+	ResultMsg    string
+	ExpiresAt    time.Time
+}
+
+// LinkPortal serves one-time Tailscale web confirmation links for passwordless Google-account MemoStack linking
+// and interactive 9Router-Go OAuth provider onboarding.
 type LinkPortal struct {
-	mu      sync.Mutex
-	pending map[string]pendingMemoLink
-	server  *Server
+	mu           sync.Mutex
+	pending      map[string]pendingMemoLink
+	routerOAuths map[string]*pendingRouterOAuth
+	server       *Server
 }
 
 // NewLinkPortal constructs a LinkPortal attached to Server.
 func NewLinkPortal(s *Server) *LinkPortal {
 	return &LinkPortal{
-		pending: make(map[string]pendingMemoLink),
-		server:  s,
+		pending:      make(map[string]pendingMemoLink),
+		routerOAuths: make(map[string]*pendingRouterOAuth),
+		server:       s,
 	}
 }
 
@@ -70,6 +89,9 @@ func (lp *LinkPortal) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /link/memo", lp.handleGetMemoLink)
 	mux.HandleFunc("POST /link/memo", lp.handlePostMemoLink)
+	mux.HandleFunc("GET /link/9router", lp.handleGetRouterOAuth)
+	mux.HandleFunc("POST /link/9router", lp.handlePostRouterOAuth)
+	mux.HandleFunc("GET /link/9router/status", lp.handleGetRouterOAuthStatus)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

@@ -83,11 +83,24 @@ type YouTubeOAuth struct {
 	ConnectedAt  string `json:"connected_at"`
 }
 
+// GoogleWorkspaceOAuth stores encrypted Google OAuth 2.0 credentials for Gmail + Google Calendar.
+type GoogleWorkspaceOAuth struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	RefreshToken string `json:"refresh_token"`
+	Email        string `json:"email"`
+	ConnectedAt  string `json:"connected_at"`
+}
+
 type vaultPayload struct {
-	RootPIN  RootPINConfig    `json:"root_pin"`
-	Memo     []MemoAccount    `json:"memo_accounts,omitempty"`
-	WaveLink *WaveLinkAccount `json:"wavelink,omitempty"`
-	YouTube  *YouTubeOAuth    `json:"youtube,omitempty"`
+	RootPIN            RootPINConfig                `json:"root_pin"`
+	Memo               []MemoAccount                `json:"memo_accounts,omitempty"`
+	WaveLink           *WaveLinkAccount             `json:"wavelink,omitempty"`
+	YouTube            *YouTubeOAuth                `json:"youtube,omitempty"`
+	GoogleWorkspace    *GoogleWorkspaceOAuth        `json:"google_workspace,omitempty"`
+	GroqAPIKey         string                       `json:"groq_api_key,omitempty"`
+	OTPChallenges      map[string]OTPChallenge      `json:"otp_challenges,omitempty"`
+	SensitiveApprovals map[string]SensitiveApproval `json:"sensitive_approvals,omitempty"`
 }
 
 // Vault provides AES-256-GCM encrypted storage on disk for sensitive user credentials and Root PIN sessions.
@@ -671,6 +684,99 @@ func (v *Vault) GetYouTubeOAuth() (*YouTubeOAuth, error) {
 	}
 	cp := *p.YouTube
 	return &cp, nil
+}
+
+// SetGoogleWorkspaceClient saves Google OAuth client credentials for Gmail & Calendar.
+func (v *Vault) SetGoogleWorkspaceClient(clientID, clientSecret string) error {
+	clientID = strings.TrimSpace(clientID)
+	clientSecret = strings.TrimSpace(clientSecret)
+	if clientID == "" || clientSecret == "" {
+		return errors.New("client_id và client_secret không được để trống")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if p.GoogleWorkspace == nil {
+		p.GoogleWorkspace = &GoogleWorkspaceOAuth{}
+	}
+	p.GoogleWorkspace.ClientID = clientID
+	p.GoogleWorkspace.ClientSecret = clientSecret
+	return v.saveLocked(p, key)
+}
+
+// SetGoogleWorkspaceRefreshToken persists the Google Workspace refresh token and email.
+func (v *Vault) SetGoogleWorkspaceRefreshToken(refreshToken, email string) error {
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return errors.New("refresh_token không được để trống")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	if p.GoogleWorkspace == nil {
+		p.GoogleWorkspace = &GoogleWorkspaceOAuth{}
+	}
+	p.GoogleWorkspace.RefreshToken = refreshToken
+	p.GoogleWorkspace.Email = strings.TrimSpace(email)
+	p.GoogleWorkspace.ConnectedAt = v.nowFunc().UTC().Format(time.RFC3339)
+	return v.saveLocked(p, key)
+}
+
+// GetGoogleWorkspaceOAuth retrieves saved Gmail/Calendar OAuth settings (falling back to YouTube client ID/secret if set).
+func (v *Vault) GetGoogleWorkspaceOAuth() (*GoogleWorkspaceOAuth, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	if p.GoogleWorkspace != nil {
+		cp := *p.GoogleWorkspace
+		if cp.ClientID == "" && p.YouTube != nil {
+			cp.ClientID = p.YouTube.ClientID
+			cp.ClientSecret = p.YouTube.ClientSecret
+		}
+		return &cp, nil
+	}
+	if p.YouTube != nil && p.YouTube.ClientID != "" {
+		return &GoogleWorkspaceOAuth{
+			ClientID:     p.YouTube.ClientID,
+			ClientSecret: p.YouTube.ClientSecret,
+		}, nil
+	}
+	return nil, ErrVaultNotFound
+}
+
+// SetGroqAPIKey stores the encrypted Groq API key used for Whisper STT and optional LLM routing.
+func (v *Vault) SetGroqAPIKey(apiKey string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	p.GroqAPIKey = strings.TrimSpace(apiKey)
+	return v.saveLocked(p, key)
+}
+
+// GetGroqAPIKey retrieves the encrypted Groq API key.
+func (v *Vault) GetGroqAPIKey() (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(p.GroqAPIKey) == "" {
+		return "", ErrVaultNotFound
+	}
+	return p.GroqAPIKey, nil
 }
 
 func writeAtomic(path string, data []byte, perm os.FileMode) error {

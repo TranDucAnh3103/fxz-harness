@@ -18,18 +18,18 @@ var issueKeyPattern = regexp.MustCompile(`^[A-Z0-9]+-\d+$`)
 func RegisterTools(srv *mcpproto.Server, client *Client) {
 	srv.Register(mcpproto.Tool{
 		Name:        "jira_get_my_issues",
-		Description: "Fetch Jira issues assigned to the current user with bloated metadata stripped.",
+		Description: "Fetch assigned Jira issues (compact).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"status_category": map[string]any{
 					"type":        "string",
 					"enum":        []string{"todo", "in_progress", "active", "all"},
-					"description": "Filter by Jira status category (default: active).",
+					"description": "Status filter (default active)",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Max issues to return (1-25, default 15).",
+					"description": "1-25 (default 15)",
 				},
 			},
 		},
@@ -54,18 +54,18 @@ func RegisterTools(srv *mcpproto.Server, client *Client) {
 
 	srv.Register(mcpproto.Tool{
 		Name:        "jira_search_jql",
-		Description: "Search Jira issues using a JQL query and return pre-filtered compact fields.",
+		Description: "Search Jira issues via JQL (compact).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"jql"},
 			"properties": map[string]any{
 				"jql": map[string]any{
 					"type":        "string",
-					"description": "Valid Jira JQL expression.",
+					"description": "JQL expression",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Max issues to return (1-25, default 10).",
+					"description": "1-25 (default 10)",
 				},
 			},
 		},
@@ -93,14 +93,14 @@ func RegisterTools(srv *mcpproto.Server, client *Client) {
 
 	srv.Register(mcpproto.Tool{
 		Name:        "jira_get_issue_detail",
-		Description: "Fetch compact details, Markdown description, and up to 5 recent comments for a Jira key.",
+		Description: "Fetch Jira issue detail + up to 5 comments.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"issue_key"},
 			"properties": map[string]any{
 				"issue_key": map[string]any{
 					"type":        "string",
-					"description": "Jira issue key (e.g. PROJ-123).",
+					"description": "e.g. PROJ-123",
 				},
 			},
 		},
