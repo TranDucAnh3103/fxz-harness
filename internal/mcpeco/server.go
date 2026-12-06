@@ -288,11 +288,25 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				Playlist string `json:"playlist"`
 			}
 			_ = json.Unmarshal(raw, &in)
-			results, err := SyncYouTubePlaylists(ctx, st, yt, wl, in.Playlist, 5)
-			if err != nil {
+			report, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, in.Playlist, 15)
+			if err != nil && len(report.Results) == 0 {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"imported_count": len(results), "results": results, "wavelink_web": WaveLinkFrontendURL})
+			return marshalJSON(map[string]any{
+				"playlists_scanned":        report.PlaylistsScanned,
+				"total_playlist_items":     report.TotalPlaylistItems,
+				"already_in_wavelink":      report.AlreadyInWaveLink,
+				"skipped_unavailable":      report.SkippedUnavailable,
+				"imported_count":           report.ImportedCount,
+				"duplicate_count":          report.DuplicateCount,
+				"failed_count":             report.FailedCount,
+				"pending_remaining":        report.PendingRemaining,
+				"reconciled_with_wavelink": report.ReconciledWithWaveLink,
+				"fetch_sources":            report.FetchSources,
+				"playlist_errors":          report.PlaylistErrors,
+				"results":                  report.Results,
+				"wavelink_web":             WaveLinkFrontendURL,
+			})
 		},
 	})
 
@@ -677,21 +691,59 @@ type SyncResult struct {
 	Error           string   `json:"error,omitempty"`
 }
 
+var wavelinkImportSpacing = 6200 * time.Millisecond
+
+// SyncReport provides full diagnostics for a YouTube -> WaveLink playlist sync run.
+type SyncReport struct {
+	PlaylistsScanned       int               `json:"playlists_scanned"`
+	TotalPlaylistItems     int               `json:"total_playlist_items"`
+	AlreadyInWaveLink      int               `json:"already_in_wavelink"`
+	SkippedUnavailable     int               `json:"skipped_unavailable"`
+	ImportedCount          int               `json:"imported_count"`
+	DuplicateCount         int               `json:"duplicate_count"`
+	FailedCount            int               `json:"failed_count"`
+	PendingRemaining       int               `json:"pending_remaining"`
+	ReconciledWithWaveLink bool              `json:"reconciled_with_wavelink"`
+	FetchSources           map[string]string `json:"fetch_sources,omitempty"`
+	PlaylistErrors         []string          `json:"playlist_errors,omitempty"`
+	Results                []SyncResult      `json:"results,omitempty"`
+}
+
 // SyncYouTubePlaylists scans watched playlists (or a single playlistFilter) and imports new videos into WaveLink.
 func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxPerRun int) ([]SyncResult, error) {
-	if maxPerRun <= 0 {
-		maxPerRun = 5
+	report, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, playlistFilter, maxPerRun)
+	return report.Results, err
+}
+
+// SyncYouTubePlaylistsDetailed scans watched playlists, reconciles against WaveLink's live catalog,
+// and imports missing videos with full diagnostic reporting.
+func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int) (SyncReport, error) {
+	if maxNewImports <= 0 {
+		maxNewImports = 15
+	}
+	report := SyncReport{
+		FetchSources: make(map[string]string),
 	}
 	pls, err := st.ListWatchedPlaylists(ctx)
 	if err != nil {
-		return nil, err
+		return report, err
 	}
 	var filterID string
 	if strings.TrimSpace(playlistFilter) != "" {
 		filterID, _ = store.NormalizePlaylistID(playlistFilter)
 	}
 
-	var results []SyncResult
+	existingWL, wlErr := wl.ListAllYouTubeVideoIDs(ctx)
+	if wlErr == nil {
+		report.ReconciledWithWaveLink = true
+	} else {
+		existingWL = make(map[string]int64)
+	}
+
+	attempts := 0
+	totalCalls := 0
+	var lastImportStart time.Time
+
 	for _, pl := range pls {
 		if !pl.Enabled {
 			continue
@@ -699,31 +751,66 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 		if filterID != "" && pl.PlaylistID != filterID {
 			continue
 		}
-		feedTitle, items, err := yt.FetchPlaylistItems(ctx, pl.PlaylistID, 20)
-		if err != nil {
+		report.PlaylistsScanned++
+		fetchRes, fetchErr := yt.FetchPlaylistItemsDetailed(ctx, pl.PlaylistID, 500)
+		if fetchErr != nil {
+			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, fetchErr))
 			continue
 		}
+		srcInfo := fetchRes.Source
+		if fetchRes.OAuthError != "" {
+			srcInfo += " (oauth_err: " + fetchRes.OAuthError + ")"
+		}
+		report.FetchSources[pl.PlaylistID] = srcInfo
+		report.TotalPlaylistItems += len(fetchRes.Items)
+		report.SkippedUnavailable += fetchRes.SkippedUnavailable
+
 		plTitle := pl.Title
 		if plTitle == "" {
-			plTitle = feedTitle
+			plTitle = fetchRes.Title
 		}
-		for _, item := range items {
-			if len(results) >= maxPerRun {
-				return results, nil
+		for _, item := range fetchRes.Items {
+			if report.ReconciledWithWaveLink {
+				if audioID, exists := existingWL[item.VideoID]; exists {
+					report.AlreadyInWaveLink++
+					if already, err := st.IsVideoImported(ctx, item.VideoID); err == nil && !already && audioID > 0 {
+						_ = st.RecordImportedVideo(ctx, store.ImportedVideo{
+							VideoID:         item.VideoID,
+							PlaylistID:      pl.PlaylistID,
+							Title:           item.Title,
+							ChannelTitle:    item.ChannelTitle,
+							WaveLinkAudioID: audioID,
+							Status:          "imported",
+						})
+					}
+					continue
+				}
+			} else {
+				already, err := st.IsVideoImported(ctx, item.VideoID)
+				if err == nil && already {
+					report.AlreadyInWaveLink++
+					continue
+				}
 			}
-			already, err := st.IsVideoImported(ctx, item.VideoID)
-			if err != nil || already {
+
+			if attempts >= maxNewImports || totalCalls >= maxNewImports+20 {
+				report.PendingRemaining++
 				continue
 			}
 
-			// Guard context & WaveLink's 10 req/min rate limit with brief spacing after first import.
-			if len(results) > 0 {
-				select {
-				case <-ctx.Done():
-					return results, ctx.Err()
-				case <-time.After(6 * time.Second):
+			// Space /import-youtube calls to respect WaveLink's 10 req/min rate limit,
+			// subtracting time already spent on the previous import request.
+			if !lastImportStart.IsZero() && wavelinkImportSpacing > 0 {
+				if wait := wavelinkImportSpacing - time.Since(lastImportStart); wait > 0 {
+					select {
+					case <-ctx.Done():
+						return report, ctx.Err()
+					case <-time.After(wait):
+					}
 				}
 			}
+			lastImportStart = time.Now()
+			totalCalls++
 
 			impRes, impErr := wl.ImportYouTube(ctx, item.URL, 0, nil)
 			rec := store.ImportedVideo{
@@ -744,6 +831,8 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 				rec.ErrorMsg = impErr.Error()
 				sr.Status = "failed"
 				sr.Error = impErr.Error()
+				attempts++
+				report.FailedCount++
 			} else if impRes.Duplicate {
 				rec.Status = "duplicate"
 				rec.WaveLinkAudioID = impRes.AudioID
@@ -752,6 +841,8 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 				sr.CategoryName = impRes.CategoryName
 				sr.Tags = impRes.Tags
 				sr.WebURL = impRes.WebURL
+				existingWL[item.VideoID] = impRes.AudioID
+				report.DuplicateCount++
 			} else {
 				rec.Status = "imported"
 				rec.WaveLinkAudioID = impRes.AudioID
@@ -760,12 +851,15 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 				sr.CategoryName = impRes.CategoryName
 				sr.Tags = impRes.Tags
 				sr.WebURL = impRes.WebURL
+				existingWL[item.VideoID] = impRes.AudioID
+				attempts++
+				report.ImportedCount++
 			}
 			_ = st.RecordImportedVideo(ctx, rec)
-			results = append(results, sr)
+			report.Results = append(report.Results, sr)
 		}
 	}
-	return results, nil
+	return report, nil
 }
 
 // NewServer constructs the configured mcp-ecosystem stdio server.

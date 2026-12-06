@@ -18,6 +18,8 @@ import (
 
 const WaveLinkFrontendURL = "https://wavelink-audio-app.zhost.education/home"
 
+var wavelinkRateLimitBackoff = 7 * time.Second
+
 // WaveLinkImportResult summarizes the result of calling WaveLink's import-youtube API.
 type WaveLinkImportResult struct {
 	Duplicate    bool     `json:"duplicate"`
@@ -45,7 +47,7 @@ type WaveLinkClient struct {
 func NewWaveLinkClient(v *vault.Vault) *WaveLinkClient {
 	return &WaveLinkClient{
 		vault: v,
-		http:  &http.Client{Timeout: 30 * time.Second},
+		http:  &http.Client{Timeout: 45 * time.Second},
 	}
 }
 
@@ -106,48 +108,75 @@ func (c *WaveLinkClient) auth(ctx context.Context) (string, string, error) {
 }
 
 func (c *WaveLinkClient) doRequest(ctx context.Context, method, path string, body any, needAuth bool) ([]byte, error) {
-	baseURL := "http://127.0.0.1:8080"
-	var tok string
-	if needAuth {
+	var bodyBytes []byte
+	if body != nil {
 		var err error
-		tok, baseURL, err = c.auth(ctx)
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-	} else if acc, err := c.vault.GetWaveLinkAccount(); err == nil && acc.BaseURL != "" {
-		baseURL = acc.BaseURL
 	}
 
-	var reader io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		reader = bytes.NewReader(b)
+	refreshedAuth := false
+	retriedRateLimit := false
+	for attempt := 0; attempt < 3; attempt++ {
+		baseURL := "http://127.0.0.1:8080"
+		var tok string
+		if needAuth {
+			var err error
+			tok, baseURL, err = c.auth(ctx)
+			if err != nil {
+				return nil, err
+			}
+		} else if c.vault != nil {
+			if acc, err := c.vault.GetWaveLinkAccount(); err == nil && acc.BaseURL != "" {
+				baseURL = acc.BaseURL
+			}
+		}
+
+		var reader io.Reader
+		if bodyBytes != nil {
+			reader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
+		if err != nil {
+			return nil, err
+		}
+		if bodyBytes != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+		_ = resp.Body.Close()
+
+		if resp.StatusCode == http.StatusUnauthorized && needAuth && !refreshedAuth {
+			c.mu.Lock()
+			c.token = ""
+			c.mu.Unlock()
+			refreshedAuth = true
+			continue
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && !retriedRateLimit {
+			retriedRateLimit = true
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wavelinkRateLimitBackoff):
+			}
+			continue
+		}
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("wavelink %s %s HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		return raw, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if resp.StatusCode == http.StatusUnauthorized && needAuth {
-		c.mu.Lock()
-		c.token = ""
-		c.mu.Unlock()
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("wavelink %s %s HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	return raw, nil
+	return nil, fmt.Errorf("wavelink %s %s exceeded retry attempts", method, path)
 }
 
 // ImportYouTube imports a YouTube video URL into WaveLink via /api/v1/audios/import-youtube
@@ -315,6 +344,65 @@ func (c *WaveLinkClient) ListAudios(ctx context.Context, search string, limit in
 		return nil, err
 	}
 	return json.RawMessage(raw), nil
+}
+
+// ListAllYouTubeVideoIDs queries WaveLink's lightweight catalog endpoint and returns video_id -> audio_id.
+func (c *WaveLinkClient) ListAllYouTubeVideoIDs(ctx context.Context) (map[string]int64, error) {
+	raw, err := c.doRequest(ctx, http.MethodGet, "/api/v1/audios?all=true&fields=catalog", nil, false)
+	if err != nil && c.vault != nil {
+		if _, accErr := c.vault.GetWaveLinkAccount(); accErr == nil {
+			raw, err = c.doRequest(ctx, http.MethodGet, "/api/v1/audios?all=true&fields=catalog", nil, true)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64)
+	var top any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, fmt.Errorf("decode wavelink catalog: %w", err)
+	}
+	var items []any
+	switch v := top.(type) {
+	case []any:
+		items = v
+	case map[string]any:
+		switch d := v["data"].(type) {
+		case []any:
+			items = d
+		case map[string]any:
+			if arr, ok := d["audios"].([]any); ok {
+				items = arr
+			} else if arr, ok := d["items"].([]any); ok {
+				items = arr
+			}
+		}
+		if len(items) == 0 {
+			if arr, ok := v["audios"].([]any); ok {
+				items = arr
+			}
+		}
+	}
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		vid, _ := m["youtubeVideoId"].(string)
+		if strings.TrimSpace(vid) == "" {
+			vid, _ = m["youtube_video_id"].(string)
+		}
+		vid = strings.TrimSpace(vid)
+		if vid == "" {
+			continue
+		}
+		var aid int64
+		if idFloat, ok := m["id"].(float64); ok {
+			aid = int64(idFloat)
+		}
+		out[vid] = aid
+	}
+	return out, nil
 }
 
 // GetStats returns WaveLink library stats from /api/v1/stats.
