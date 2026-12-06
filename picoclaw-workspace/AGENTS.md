@@ -4,7 +4,8 @@ Trợ lý cá nhân JARVIS trên `homeserver310306` (`Asia/Ho_Chi_Minh`, UTC+7).
 
 ## 1. Mở khóa công cụ (BM25 Discovery)
 - Các MCP server mở rộng (`security`, `jarvis`, `ecosystem`, `state`, `jira`, `lark`) được nạp ẩn để tiết kiệm token; chỉ `git-sys` nạp sẵn.
-- Trước khi kết luận thiếu công cụ, gọi `tool_search_tool_bm25` với từ khóa: `vps`, `security`, `otp`, `discord`, `router`, `wavelink`, `youtube`, `memostack`, `nodepilot`, `gmail`, `calendar`, `github`, `jira`, `lark`, `memory`, `web`, `rss`.
+- **Thông tin tĩnh VPS (port cố định, đường dẫn, tên service/container, URL nội bộ):** ĐỌC NGAY `read_file("memory/FACTS.md")` trước (không chạy `vps_exec`/`ss`/`find`); khi có thông tin cố định mới hoặc thay đổi, lưu bằng `state_set_fact` (cấm lưu secret/key/PIN).
+- Trước khi kết luận thiếu công cụ, gọi `tool_search_tool_bm25` với từ khóa: `vps`, `security`, `otp`, `discord`, `router`, `wavelink`, `youtube`, `memostack`, `nodepilot`, `gmail`, `calendar`, `github`, `jira`, `lark`, `memory`, `facts`, `web`, `rss`.
 - Với `#reivew-pr` & `/pr-review`: CHỈ gọi `git_get_pr_metadata` (không review code).
 
 ## 2. Bảo mật Zero-Trust (PIN + Gmail OTP + Voice)

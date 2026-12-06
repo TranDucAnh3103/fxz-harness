@@ -83,6 +83,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{version: 2, file: "002_harness_state.sql"},
 		{version: 3, file: "003_adaptive_memory.sql"},
 		{version: 4, file: "004_ecosystem.sql"},
+		{version: 5, file: "005_static_facts.sql"},
 	}
 	for _, st := range steps {
 		raw, err := migrations.FS.ReadFile(st.file)

@@ -189,6 +189,43 @@ func spliceAutoLearnedBlock(existing, block string) string {
 	return trimmed + "\n\n" + block + "\n"
 }
 
+// SyncStaticFacts renders all invariant host/port/path facts into <memoryDir>/FACTS.md.
+func (s *MemorySyncer) SyncStaticFacts(ctx context.Context, st *store.Store) error {
+	if !s.Enabled() || st == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	facts, err := st.ListStaticFacts(ctx, "", "")
+	if err != nil {
+		return fmt.Errorf("load static facts for sync: %w", err)
+	}
+	if err := os.MkdirAll(s.memoryDir, 0o755); err != nil {
+		return fmt.Errorf("mkdir memory dir: %w", err)
+	}
+
+	var sb strings.Builder
+	sb.WriteString("# FACTS.md — Thông tin Tĩnh & Port Cố định (Auto-Synced)\n")
+	sb.WriteString("<!-- Không chứa secret/key/token. Đọc file này trước khi chạy vps_exec/ss/find. -->\n")
+
+	currentCat := ""
+	for _, f := range facts {
+		if f.Category != currentCat {
+			currentCat = f.Category
+			sb.WriteString("\n## " + currentCat + "\n")
+		}
+		if f.Note != "" {
+			sb.WriteString(fmt.Sprintf("- `%s`: `%s` (%s)\n", f.Key, f.Value, f.Note))
+		} else {
+			sb.WriteString(fmt.Sprintf("- `%s`: `%s`\n", f.Key, f.Value))
+		}
+	}
+
+	factsPath := filepath.Join(s.memoryDir, "FACTS.md")
+	return writeFileAtomic(factsPath, []byte(sb.String()), 0o600)
+}
+
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-mem-*")
