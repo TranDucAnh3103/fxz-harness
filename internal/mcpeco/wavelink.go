@@ -346,31 +346,37 @@ func (c *WaveLinkClient) ListAudios(ctx context.Context, search string, limit in
 	return json.RawMessage(raw), nil
 }
 
-// CompactWaveLinkAudioListJSON trims bulky prose fields (transcript/lyrics/description/raw_metadata)
-// and empty values from WaveLink audio list responses so MCP outputs stay compact and inline.
+// CompactWaveLinkAudioListJSON trims bulky and non-essential fields from WaveLink
+// audio list responses so large catalogs (30+ items) fit inline without spilling.
 func CompactWaveLinkAudioListJSON(raw json.RawMessage) string {
 	var top any
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return string(raw)
 	}
 
+	allowedKeys := map[string]bool{
+		"id":               true,
+		"title":            true,
+		"youtube_id":       true,
+		"youtube_video_id": true,
+		"category":         true,
+		"category_name":    true,
+		"tags":             true,
+		"duration":         true,
+		"web_url":          true,
+		"created_at":       true,
+	}
+
 	compactItem := func(m map[string]any) map[string]any {
-		keep := make(map[string]any, len(m))
+		keep := make(map[string]any, len(allowedKeys))
 		for k, v := range m {
-			if v == nil {
+			if !allowedKeys[strings.ToLower(k)] || v == nil {
 				continue
 			}
 			if s, ok := v.(string); ok {
 				trimmed := strings.TrimSpace(s)
 				if trimmed == "" {
 					continue
-				}
-				switch strings.ToLower(k) {
-				case "description", "transcript", "lyrics", "raw_metadata":
-					r := []rune(trimmed)
-					if len(r) > 160 {
-						trimmed = string(r[:157]) + "..."
-					}
 				}
 				keep[k] = trimmed
 				continue
