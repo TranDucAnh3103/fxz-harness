@@ -1,15 +1,18 @@
 package webhook
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpeco"
+	"github.com/tranducanh3103/harness-agent/internal/seccrypto"
 )
 
 func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
@@ -21,6 +24,34 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/vault/youtube/oauth-start", s.withInternalAuth(s.handleVaultYouTubeOAuthStart))
 	mux.HandleFunc("POST /internal/vault/youtube/oauth-finish", s.withInternalAuth(s.handleVaultYouTubeOAuthFinish))
 	mux.HandleFunc("POST /internal/youtube/sync", s.withInternalAuth(s.handleInternalYouTubeSync))
+	mux.HandleFunc("POST /internal/vault/router/oauth-start", s.withInternalAuth(s.handleVaultRouterOAuthStart))
+	mux.HandleFunc("POST /internal/vault/router/oauth-finish", s.withInternalAuth(s.handleVaultRouterOAuthFinish))
+	mux.HandleFunc("POST /internal/vault/router/add-apikey", s.withInternalAuth(s.handleVaultRouterAddAPIKey))
+	mux.HandleFunc("POST /internal/vault/google/oauth-start", s.withInternalAuth(s.handleVaultGoogleOAuthStart))
+	mux.HandleFunc("POST /internal/vault/google/oauth-finish", s.withInternalAuth(s.handleVaultGoogleOAuthFinish))
+	mux.HandleFunc("POST /internal/security/verify-pin", s.withInternalAuth(s.handleSecurityVerifyPIN))
+	mux.HandleFunc("POST /internal/security/otp-request", s.withInternalAuth(s.handleSecurityOTPRequest))
+	mux.HandleFunc("POST /internal/security/reset-pin-otp", s.withInternalAuth(s.handleSecurityResetPINWithOTP))
+	mux.HandleFunc("POST /internal/security/change-pin-otp", s.withInternalAuth(s.handleSecurityChangePINWithOTP))
+}
+
+type encryptedResponseRecorder struct {
+	status int
+	buf    bytes.Buffer
+	header http.Header
+}
+
+func (r *encryptedResponseRecorder) Header() http.Header { return r.header }
+func (r *encryptedResponseRecorder) WriteHeader(code int) {
+	if r.status == 0 {
+		r.status = code
+	}
+}
+func (r *encryptedResponseRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.buf.Write(p)
 }
 
 func (s *Server) withInternalAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -39,6 +70,50 @@ func (s *Server) withInternalAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSONError(w, http.StatusServiceUnavailable, "vault not initialized")
 			return
 		}
+
+		encHeader := strings.TrimSpace(r.Header.Get(seccrypto.HeaderEncrypted))
+		isEnc := strings.EqualFold(encHeader, seccrypto.HeaderValueAESV1)
+		requireEnc := strings.EqualFold(strings.TrimSpace(os.Getenv("FXZ_IPC_REQUIRE_ENC")), "true")
+		if len(s.ipcKey) == 32 && requireEnc && !isEnc {
+			writeJSONError(w, http.StatusForbidden, "plaintext internal IPC rejected; AES-256-GCM encrypted envelope required")
+			return
+		}
+		if isEnc {
+			if len(s.ipcKey) != 32 {
+				writeJSONError(w, http.StatusServiceUnavailable, "IPC encryption key not initialized")
+				return
+			}
+			rawEnv, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128*1024))
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, "failed to read encrypted IPC envelope")
+				return
+			}
+			plain, err := seccrypto.Open(s.ipcKey, rawEnv, s.replayGuard)
+			if err != nil {
+				writeJSONError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(plain))
+			r.ContentLength = int64(len(plain))
+
+			rec := &encryptedResponseRecorder{header: make(http.Header)}
+			next(rec, r)
+			status := rec.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			sealed, err := seccrypto.Seal(s.ipcKey, rec.buf.Bytes())
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to seal encrypted IPC response")
+				return
+			}
+			w.Header().Set("Content-Type", seccrypto.ContentTypeEnc)
+			w.Header().Set(seccrypto.HeaderEncrypted, seccrypto.HeaderValueAESV1)
+			w.WriteHeader(status)
+			_, _ = w.Write(sealed)
+			return
+		}
+
 		next(w, r)
 	}
 }

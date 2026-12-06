@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/llm"
 	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/pkg/version"
+	"github.com/tranducanh3103/harness-agent/internal/seccrypto"
 	"github.com/tranducanh3103/harness-agent/internal/store"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
@@ -39,6 +42,8 @@ type Server struct {
 	logger        *slog.Logger
 	startedAt     time.Time
 	linkPortal    *LinkPortal
+	ipcKey        []byte
+	replayGuard   *seccrypto.ReplayGuard
 
 	jobs        chan PREvent
 	stopFlusher chan struct{}
@@ -83,6 +88,14 @@ func NewServer(cfg Config) *Server {
 		stopFlusher:   make(chan struct{}),
 	}
 	s.linkPortal = NewLinkPortal(s)
+	s.replayGuard = seccrypto.NewReplayGuard()
+	if kp := strings.TrimSpace(os.Getenv("FXZ_IPC_KEY_FILE")); kp != "" {
+		if key, err := seccrypto.LoadOrCreateKey(kp, true); err != nil {
+			s.logger.Warn("failed to load FXZ_IPC_KEY_FILE", "error", err)
+		} else {
+			s.ipcKey = key
+		}
+	}
 	return s
 }
 

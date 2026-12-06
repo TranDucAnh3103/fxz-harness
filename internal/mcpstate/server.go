@@ -27,12 +27,12 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_watch_repo",
-		Description: "Add a GitHub repository (URL or owner/repo) to the automatic PR watcher.",
+		Description: "Watch GitHub repo for PR notices.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"repo"},
 			"properties": map[string]any{
-				"repo": map[string]any{"type": "string", "description": "GitHub repository URL or owner/repo."},
+				"repo": map[string]any{"type": "string", "description": "owner/repo or URL"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -52,12 +52,12 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_unwatch_repo",
-		Description: "Remove a GitHub repository from the automatic PR watcher.",
+		Description: "Unwatch GitHub repo.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"repo"},
 			"properties": map[string]any{
-				"repo": map[string]any{"type": "string", "description": "GitHub repository URL or owner/repo."},
+				"repo": map[string]any{"type": "string", "description": "owner/repo or URL"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -77,7 +77,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_watch_pr",
-		Description: "Add a specific GitHub Pull Request to the automatic PR watcher.",
+		Description: "Watch GitHub PR.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"repo", "pr_number"},
@@ -104,7 +104,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_unwatch_pr",
-		Description: "Remove a specific GitHub Pull Request from the automatic PR watcher.",
+		Description: "Unwatch GitHub PR.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"repo", "pr_number"},
@@ -131,7 +131,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_list_watch",
-		Description: "List all watched GitHub repos, watched PRs, daily review counts (today ICT), and configured daily limit.",
+		Description: "List watched GitHub repos, PRs, daily counts & limit.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
@@ -177,12 +177,12 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_set_pr_daily_limit",
-		Description: "Set the maximum automatic AI reviews per PR per day (1-20, default 5).",
+		Description: "Set PR daily notification cap (1-20, default 5).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"limit"},
 			"properties": map[string]any{
-				"limit": map[string]any{"type": "integer", "description": "Daily cap per PR (1-20)."},
+				"limit": map[string]any{"type": "integer", "description": "1-20"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -201,7 +201,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_set_pref",
-		Description: "Save a persistent preference key-value pair (e.g. weather_locations, github_username) in SQLite.",
+		Description: "Save SQLite KV preference.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"key", "value"},
@@ -227,7 +227,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_get_prefs",
-		Description: "Read all persistent Harness preferences stored in SQLite.",
+		Description: "Read SQLite KV preferences.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
@@ -243,12 +243,12 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_save_note",
-		Description: "Save user information, study notes, or rules sent via Discord into persistent SQLite.",
+		Description: "Save study/user note in SQLite.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"title", "content"},
 			"properties": map[string]any{
-				"category": map[string]any{"type": "string", "description": "Category (e.g. study, repo, rule, general)."},
+				"category": map[string]any{"type": "string", "description": "study|repo|rule|general"},
 				"title":    map[string]any{"type": "string"},
 				"content":  map[string]any{"type": "string"},
 			},
@@ -275,11 +275,11 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_search_notes",
-		Description: "Search saved Discord notes and rules in SQLite (returns up to 15 latest matches).",
+		Description: "Search SQLite notes (max 15).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "Optional keyword or category filter."},
+				"query": map[string]any{"type": "string", "description": "Keyword/category"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -301,15 +301,15 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_learn_memory",
-		Description: "Autonomously learn or reinforce a durable fact/preference/habit/goal about Stephen (categories: work, study, tech, habit, goal, preference) and sync to workspace MEMORY.md.",
+		Description: "Learn/update Stephen fact/preference/habit/goal; sync MEMORY.md.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"category", "key", "fact"},
 			"properties": map[string]any{
-				"category":   map[string]any{"type": "string", "description": "One of: work, study, tech, habit, goal, preference."},
-				"key":        map[string]any{"type": "string", "description": "Stable snake_case identifier (e.g. jira_priority_style, current_backend_focus)."},
-				"fact":       map[string]any{"type": "string", "description": "Concise single-line fact or rule learned directly from Stephen."},
-				"confidence": map[string]any{"type": "integer", "description": "Confidence level 1-5 (default 3; use 4-5 for explicit preferences)."},
+				"category":   map[string]any{"type": "string", "description": "work|study|tech|habit|goal|preference"},
+				"key":        map[string]any{"type": "string", "description": "snake_case key"},
+				"fact":       map[string]any{"type": "string", "description": "Single-line fact"},
+				"confidence": map[string]any{"type": "integer", "description": "1-5 (default 3)"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -342,13 +342,13 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_log_daily_observation",
-		Description: "Log a concise daily observation (progress, blocker, decision, habit event) from today's chat and sync to today's daily memory note.",
+		Description: "Log concise daily observation to SQLite & daily memory note.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"category", "summary"},
 			"properties": map[string]any{
-				"category": map[string]any{"type": "string", "description": "One of: work, study, tech, habit, goal, preference."},
-				"summary":  map[string]any{"type": "string", "description": "Concise single-line summary of what happened today."},
+				"category": map[string]any{"type": "string", "description": "work|study|tech|habit|goal|preference"},
+				"summary":  map[string]any{"type": "string", "description": "Single-line summary"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -380,13 +380,13 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_list_memories",
-		Description: "List FXZ harness learned long-term memories and recent daily observations.",
+		Description: "List learned long-term memories and daily observations.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"category": map[string]any{"type": "string", "description": "Optional filter: work, study, tech, habit, goal, preference."},
-				"days":     map[string]any{"type": "integer", "description": "Lookback days for daily observations (default 3)."},
-				"limit":    map[string]any{"type": "integer", "description": "Max learned memories to return (default 25)."},
+				"category": map[string]any{"type": "string", "description": "work|study|tech|habit|goal|preference"},
+				"days":     map[string]any{"type": "integer", "description": "Default 3"},
+				"limit":    map[string]any{"type": "integer", "description": "Default 25"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -427,12 +427,12 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_forget_memory",
-		Description: "Delete an outdated or incorrect learned memory by its numeric ID and re-sync MEMORY.md.",
+		Description: "Delete learned memory by ID and sync MEMORY.md.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"id"},
 			"properties": map[string]any{
-				"id": map[string]any{"type": "integer", "description": "Numeric ID of the learned memory to remove."},
+				"id": map[string]any{"type": "integer", "description": "Memory ID"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -463,11 +463,11 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 
 	srv.Register(mcpproto.Tool{
 		Name:        "state_get_reflection_context",
-		Description: "Fetch recent daily observations, user notes, and learned memories for nightly consolidation (prunes observations older than 60 days).",
+		Description: "Fetch observations, notes, memories for reflection (prunes >60d).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"days": map[string]any{"type": "integer", "description": "Lookback days for daily observations (default 2)."},
+				"days": map[string]any{"type": "integer", "description": "Default 2"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {

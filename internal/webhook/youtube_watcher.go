@@ -82,8 +82,8 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("**[FXZ harness] Auto-Import YouTube -> WaveLink (%d video)**\n", len(items)))
 		sb.WriteString("```text\n")
-		sb.WriteString("Trạng thái | Playlist           | Tiêu đề\n")
-		sb.WriteString("-----------+--------------------+-----------------------------------\n")
+		sb.WriteString("Trạng thái | Thể loại       | Thẻ (Auto-Tag)             | Tiêu đề\n")
+		sb.WriteString("-----------+----------------+----------------------------+--------------------------------\n")
 		for _, it := range items {
 			stLabel := "[OK]"
 			if it.Status == "duplicate" {
@@ -91,11 +91,16 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 			} else if it.Status == "failed" {
 				stLabel = "[ERR]"
 			}
-			plName := it.PlaylistTitle
-			if plName == "" {
-				plName = it.PlaylistID
+			cat := it.CategoryName
+			if cat == "" {
+				cat = "-"
 			}
-			sb.WriteString(fmt.Sprintf("%-10s | %-18s | %s\n", stLabel, trimRunes(plName, 18), trimRunes(it.Title, 35)))
+			tagStr := strings.Join(it.Tags, ", ")
+			if tagStr == "" {
+				tagStr = "-"
+			}
+			sb.WriteString(fmt.Sprintf("%-10s | %-14s | %-26s | %s\n",
+				stLabel, trimRunes(cat, 14), trimRunes(tagStr, 26), trimRunes(it.Title, 32)))
 		}
 		sb.WriteString("```\n")
 		sb.WriteString(fmt.Sprintf("Nghe trực tiếp tại WaveLink: %s", mcpeco.WaveLinkFrontendURL))
