@@ -266,10 +266,26 @@ func verifyPINHash(pin string, cfg RootPINConfig) bool {
 	return subtle.ConstantTimeCompare(actual, expected) == 1
 }
 
+func (v *Vault) lockWithFile() (func(), error) {
+	v.mu.Lock()
+	unlockFile, err := v.acquireFileLock()
+	if err != nil {
+		v.mu.Unlock()
+		return nil, fmt.Errorf("acquire vault lock: %w", err)
+	}
+	return func() {
+		unlockFile()
+		v.mu.Unlock()
+	}, nil
+}
+
 // HasRootPIN returns true if a 6-digit Root PIN has been configured.
 func (v *Vault) HasRootPIN() (bool, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	p, _, err := v.loadLocked()
 	if err != nil {
 		return false, err
@@ -283,17 +299,33 @@ func (v *Vault) SetRootPIN(oldPIN, newPIN, resetKey, expectedResetKey string) er
 	if !isSixDigitPIN(newPIN) {
 		return ErrInvalidPIN
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
 	}
 
+	now := v.nowFunc().UTC()
 	if p.RootPIN.HashHex != "" {
+		if p.RootPIN.LockedUntil != "" {
+			if until, err := time.Parse(time.RFC3339, p.RootPIN.LockedUntil); err == nil && now.Before(until) {
+				return fmt.Errorf("%w (thử lại sau %s)", ErrPINLocked, until.Local().Format("15:04"))
+			}
+			p.RootPIN.LockedUntil = ""
+		}
 		resetOK := expectedResetKey != "" && resetKey != "" &&
 			subtle.ConstantTimeCompare([]byte(strings.TrimSpace(resetKey)), []byte(strings.TrimSpace(expectedResetKey))) == 1
 		if !resetOK && !verifyPINHash(strings.TrimSpace(oldPIN), p.RootPIN) {
+			p.RootPIN.FailedAttempts++
+			if p.RootPIN.FailedAttempts >= maxFailedPIN {
+				p.RootPIN.LockedUntil = now.Add(pinLockDuration).Format(time.RFC3339)
+				p.RootPIN.FailedAttempts = 0
+			}
+			_ = v.saveLocked(p, key)
 			return ErrWrongPIN
 		}
 	}
@@ -307,7 +339,7 @@ func (v *Vault) SetRootPIN(oldPIN, newPIN, resetKey, expectedResetKey string) er
 	p.RootPIN.FailedAttempts = 0
 	p.RootPIN.LockedUntil = ""
 	p.RootPIN.Sessions = make(map[string]string) // invalidate old sessions on PIN change/reset
-	p.RootPIN.UpdatedAt = v.nowFunc().UTC().Format(time.RFC3339)
+	p.RootPIN.UpdatedAt = now.Format(time.RFC3339)
 	return v.saveLocked(p, key)
 }
 
@@ -318,8 +350,11 @@ func (v *Vault) UnlockRootPIN(userID, pin string) (time.Time, error) {
 	if !isSixDigitPIN(pin) {
 		return time.Time{}, ErrInvalidPIN
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return time.Time{}, err
@@ -361,8 +396,11 @@ func (v *Vault) UnlockRootPIN(userID, pin string) (time.Time, error) {
 
 // LockRootPIN revokes the 30-day Root session for userID (or all users if userID is empty).
 func (v *Vault) LockRootPIN(userID string) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -380,8 +418,11 @@ func (v *Vault) LockRootPIN(userID string) error {
 func (v *Vault) VerifyPINOrSession(userID, inlinePIN string) error {
 	userID = strings.TrimSpace(userID)
 	inlinePIN = strings.TrimSpace(inlinePIN)
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -495,8 +536,11 @@ func (v *Vault) upsertMemoAccountRecord(rec MemoAccount, makeDefault, requirePas
 	if requirePassword && rec.Password == "" {
 		return fmt.Errorf("password is required")
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -599,8 +643,11 @@ func (v *Vault) SetWaveLinkAccount(username, password, baseURL string) error {
 	if username == "" || password == "" {
 		return fmt.Errorf("username and password are required")
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -636,8 +683,11 @@ func (v *Vault) SetYouTubeClient(clientID, clientSecret string) error {
 	if clientID == "" || clientSecret == "" {
 		return fmt.Errorf("client_id and client_secret are required")
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -656,8 +706,11 @@ func (v *Vault) SetYouTubeRefreshToken(refreshToken, accountLabel string) error 
 	if refreshToken == "" {
 		return fmt.Errorf("refresh_token is required")
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -693,8 +746,11 @@ func (v *Vault) SetGoogleWorkspaceClient(clientID, clientSecret string) error {
 	if clientID == "" || clientSecret == "" {
 		return errors.New("client_id và client_secret không được để trống")
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -713,8 +769,11 @@ func (v *Vault) SetGoogleWorkspaceRefreshToken(refreshToken, email string) error
 	if refreshToken == "" {
 		return errors.New("refresh_token không được để trống")
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -755,8 +814,11 @@ func (v *Vault) GetGoogleWorkspaceOAuth() (*GoogleWorkspaceOAuth, error) {
 
 // SetGroqAPIKey stores the encrypted Groq API key used for Whisper STT and optional LLM routing.
 func (v *Vault) SetGroqAPIKey(apiKey string) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err

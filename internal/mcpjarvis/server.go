@@ -158,7 +158,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "vps_system_snapshot",
-		Description: "Full VPS snapshot: load, RAM, Disk, failed systemd, Docker, top RAM, ports.",
+		Description: "Full VPS snapshot: CPU %, uptime, RAM, Disk, failed systemd, Docker, top RAM, ports.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			res, err := VPSSystemSnapshot(ctx)
@@ -292,12 +292,17 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				To        string `json:"to"`
 				Subject   string `json:"subject"`
 				Body      string `json:"body"`
-				DraftOnly bool   `json:"draft_only"`
+				DraftOnly *bool  `json:"draft_only"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
 			}
-			res, err := gw.GmailSend(ctx, in.To, in.Subject, in.Body, in.DraftOnly)
+			// Safe default: always create a draft unless caller explicitly passes draft_only=false.
+			draftOnly := true
+			if in.DraftOnly != nil {
+				draftOnly = *in.DraftOnly
+			}
+			res, err := gw.GmailSend(ctx, in.To, in.Subject, in.Body, draftOnly)
 			if err != nil {
 				return "", err
 			}

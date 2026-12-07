@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
 	"github.com/tranducanh3103/harness-agent/internal/seccrypto"
 )
 
@@ -46,59 +46,50 @@ type NineRouterOAuthStart struct {
 	DashboardURL string `json:"dashboard_url"`
 }
 
-func (c *NineRouterClient) loginClient(ctx context.Context) (*http.Client, error) {
-	pw, err := readInitialPassword(c.envFile)
-	if err != nil {
-		return nil, err
-	}
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Timeout: 20 * time.Second, Jar: jar}
-
-	loginBody, _ := json.Marshal(map[string]string{"password": pw})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/auth/login", bytes.NewReader(loginBody))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("9router login: %w", err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("9router login HTTP %d", resp.StatusCode)
-	}
-	return client, nil
-}
-
 func (c *NineRouterClient) doAuthJSON(ctx context.Context, method, path string, body any) ([]byte, int, error) {
-	client, err := c.loginClient(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	var rdr io.Reader
+	var bodyBytes []byte
 	if body != nil {
-		b, err := json.Marshal(body)
+		var err error
+		bodyBytes, err = json.Marshal(body)
 		if err != nil {
 			return nil, 0, err
 		}
-		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
+
+	doOnce := func(client *http.Client) ([]byte, int, error) {
+		var rdr io.Reader
+		if bodyBytes != nil {
+			rdr = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, rdr)
+		if err != nil {
+			return nil, 0, err
+		}
+		if bodyBytes != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		return raw, resp.StatusCode, nil
+	}
+
+	client, err := c.ensureLoggedIn(ctx, false)
 	if err != nil {
 		return nil, 0, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	raw, status, err := doOnce(client)
+	if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+		client, err = c.ensureLoggedIn(ctx, true)
+		if err != nil {
+			return nil, 0, err
+		}
+		return doOnce(client)
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	return raw, resp.StatusCode, nil
+	return raw, status, err
 }
 
 // ListConnections returns all provider connections currently configured in 9router-go.
@@ -555,7 +546,7 @@ func callInternalBridge(ctx context.Context, path string, payload map[string]any
 	if useEnc {
 		req.Header.Set(seccrypto.HeaderEncrypted, seccrypto.HeaderValueAESV1)
 	}
-	hc := &http.Client{Timeout: 25 * time.Second}
+	hc := httputil.NewLowMemClient(25 * time.Second)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err

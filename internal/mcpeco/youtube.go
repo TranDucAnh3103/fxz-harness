@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
@@ -54,13 +56,17 @@ type YouTubePlaylistInfo struct {
 type YouTubeClient struct {
 	vault *vault.Vault
 	http  *http.Client
+
+	tokMu     sync.Mutex
+	cachedTok string
+	tokExpiry time.Time
 }
 
 // NewYouTubeClient constructs a YouTube client backed by Vault.
 func NewYouTubeClient(v *vault.Vault) *YouTubeClient {
 	return &YouTubeClient{
 		vault: v,
-		http:  &http.Client{Timeout: 20 * time.Second},
+		http:  httputil.NewLowMemClient(20 * time.Second),
 	}
 }
 
@@ -154,10 +160,22 @@ func (c *YouTubeClient) ExchangeAuthCode(ctx context.Context, rawCodeOrURL strin
 	if err := c.vault.SetYouTubeRefreshToken(tokResp.RefreshToken, label); err != nil {
 		return "", err
 	}
+	c.tokMu.Lock()
+	c.cachedTok = ""
+	c.tokExpiry = time.Time{}
+	c.tokMu.Unlock()
 	return label, nil
 }
 
 func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, error) {
+	c.tokMu.Lock()
+	if c.cachedTok != "" && time.Now().Add(2*time.Minute).Before(c.tokExpiry) {
+		tok := c.cachedTok
+		c.tokMu.Unlock()
+		return tok, true, nil
+	}
+	c.tokMu.Unlock()
+
 	ytCfg, err := c.vault.GetYouTubeOAuth()
 	if err != nil || ytCfg.RefreshToken == "" || ytCfg.ClientID == "" || ytCfg.ClientSecret == "" {
 		return "", false, nil
@@ -184,10 +202,19 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.AccessToken == "" {
 		return "", true, errors.New("empty youtube access token")
 	}
+	ttl := time.Duration(out.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 50 * time.Minute
+	}
+	c.tokMu.Lock()
+	c.cachedTok = out.AccessToken
+	c.tokExpiry = time.Now().Add(ttl)
+	c.tokMu.Unlock()
 	return out.AccessToken, true, nil
 }
 

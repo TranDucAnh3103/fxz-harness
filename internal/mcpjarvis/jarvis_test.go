@@ -45,10 +45,15 @@ func TestCheckDestructive(t *testing.T) {
 func TestRequiresRootPINAndEnforcement(t *testing.T) {
 	sensitive := []string{
 		"sudo systemctl stop nginx",
+		"sudo systemctl restart hscc-api",
 		"docker stop wavelink-backend",
 		"docker rm -f memostack-api",
 		"rm -rf /tmp/testdir",
 		"sudo ufw deny 8080",
+		"python3 -c 'print(1)'",
+		"curl https://example.com",
+		"echo hi > /tmp/x",
+		"uptime && rm -f /tmp/x",
 	}
 	for _, cmd := range sensitive {
 		if req, _ := RequiresRootPIN(cmd); !req {
@@ -59,12 +64,36 @@ func TestRequiresRootPINAndEnforcement(t *testing.T) {
 		"docker ps -a",
 		"free -h",
 		"uptime",
-		"sudo systemctl restart hscc-api",
+		"uptime && df -h /",
+		"journalctl -u picoclaw -n 20 --no-pager",
+		"systemctl is-active 9router.service",
 	}
 	for _, cmd := range safe {
 		if req, _ := RequiresRootPIN(cmd); req {
 			t.Fatalf("unexpected RequiresRootPIN for safe cmd %q", cmd)
 		}
+	}
+
+	// Secret path blocking on VPSFileRead & VPSExec
+	if !IsForbiddenSecretPath("/opt/harness-agent/secrets/master.key") {
+		t.Fatalf("expected master.key to be forbidden")
+	}
+	if !IsForbiddenSecretPath("/opt/harness-agent/config/harness.env") {
+		t.Fatalf("expected harness.env to be forbidden")
+	}
+	if !IsForbiddenSecretPath("/home/stephen/.ssh/id_ed25519") {
+		t.Fatalf("expected ssh key to be forbidden")
+	}
+	if _, err := VPSFileRead("/opt/harness-agent/secrets/master.key", 1, 10); err == nil {
+		t.Fatalf("expected VPSFileRead to reject secret file")
+	}
+	if !ReferencesSecretPath("cat /opt/harness-agent/config/harness.env") {
+		t.Fatalf("expected ReferencesSecretPath to catch harness.env")
+	}
+
+	// Command injection & .service suffix protection in VPSManageUnit
+	if _, err := VPSManageUnit(context.Background(), nil, "systemd", "$(id)", "status", "", false); err == nil {
+		t.Fatalf("expected invalid unit name injection to be rejected")
 	}
 
 	v, err := vault.Open(t.TempDir())
@@ -84,9 +113,16 @@ func TestRequiresRootPINAndEnforcement(t *testing.T) {
 		t.Fatalf("expected stop without PIN to be blocked, got %#v", res)
 	}
 
-	// After fresh PIN verification, sensitive command passes PIN gate (catastrophic check still applies if applicable).
+	// After fresh PIN verification, sensitive command passes PIN gate (catastrophic check still applies, including .service suffix).
 	if _, err := v.VerifyFreshSensitivePIN("owner", "310306", "test"); err != nil {
 		t.Fatal(err)
+	}
+	resSSH, err := VPSManageUnit(context.Background(), v, "systemd", "ssh.service", "stop", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if destr, _ := resSSH["blocked_needs_confirmation"].(bool); !destr {
+		t.Fatalf("expected ssh.service to trigger protectedUnits confirmation, got %#v", resSSH)
 	}
 	res2, err := VPSExec(context.Background(), v, "sudo systemctl stop sshd", "", 5, "", false)
 	if err != nil {

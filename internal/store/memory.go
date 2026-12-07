@@ -145,14 +145,14 @@ func (s *Store) ListLearnedMemories(ctx context.Context, category string, limit 
 			SELECT id, category, mem_key, fact, confidence, reinforce_cnt, source, created_at, updated_at, last_used_at
 			FROM learned_memories
 			WHERE category = ?
-			ORDER BY confidence DESC, reinforce_cnt DESC, updated_at DESC, id DESC
+			ORDER BY confidence DESC, updated_at DESC, reinforce_cnt DESC, id DESC
 			LIMIT ?`
 		args = []any{NormalizeMemoryCategory(catFilter), limit}
 	} else {
 		query = `
 			SELECT id, category, mem_key, fact, confidence, reinforce_cnt, source, created_at, updated_at, last_used_at
 			FROM learned_memories
-			ORDER BY confidence DESC, reinforce_cnt DESC, updated_at DESC, id DESC
+			ORDER BY confidence DESC, updated_at DESC, reinforce_cnt DESC, id DESC
 			LIMIT ?`
 		args = []any{limit}
 	}

@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -129,5 +132,72 @@ func TestSignMemoStackJWT(t *testing.T) {
 	}
 	if claims["id"] != "6ae6b59a275ea1bd25f24a30" {
 		t.Fatalf("unexpected user id claim: %+v", claims)
+	}
+}
+
+func TestMemoClientUpdateAndFindRelatedNotes(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("JWT_SECRET=test-jwt-secret-key\n"), 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	t.Setenv("MEMOSTACK_ENV_FILE", envPath)
+
+	var putMethod, putPath string
+	var putBody map[string]any
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/notes/note123":
+			putMethod = r.Method
+			putPath = r.URL.Path
+			_ = json.NewDecoder(r.Body).Decode(&putBody)
+			_, _ = w.Write([]byte(`{"data":{"_id":"note123","title":"UI/UX 3 icon trang chủ","content":"Thùng rác màu đỏ","updatedAt":"2026-12-08T00:10:00Z"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ai/search":
+			_, _ = w.Write([]byte(`{"data":[{"_id":"note123","title":"Icon xóa, ẩn, chỉnh sửa trang chủ","content":"Hiển thị 3 icon cho card","updatedAt":"2026-12-07T23:50:00Z"}]}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/notes"):
+			_, _ = w.Write([]byte(`{"data":[{"_id":"note123","title":"Icon xóa, ẩn, chỉnh sửa trang chủ","content":"Hiển thị 3 icon cho card","updatedAt":"2026-12-07T23:50:00Z"},{"_id":"note999","title":"Lịch học AI Driven","content":"Phòng C105 12:10","updatedAt":"2026-12-07T12:00:00Z"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	v, err := vault.Open(filepath.Join(dir, "secrets"))
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	if err := v.UpsertMemoAccountLocalJWT("main", "stephen@example.com", "user-id-1", ts.URL, true); err != nil {
+		t.Fatalf("UpsertMemoAccountLocalJWT: %v", err)
+	}
+
+	client := NewMemoClient(v)
+	client.http = ts.Client()
+
+	updated, alias, err := client.UpdateNote(context.Background(), "main", "note123", "", "Thùng rác màu đỏ", nil)
+	if err != nil {
+		t.Fatalf("UpdateNote error: %v", err)
+	}
+	if putMethod != http.MethodPut || putPath != "/api/notes/note123" || alias != "main" || updated.ID != "note123" {
+		t.Fatalf("unexpected UpdateNote call/result: method=%s path=%s alias=%s note=%+v", putMethod, putPath, alias, updated)
+	}
+	if _, hasTitle := putBody["title"]; hasTitle || putBody["content"] != "Thùng rác màu đỏ" {
+		t.Fatalf("expected partial payload without empty title, got %+v", putBody)
+	}
+
+	related, _, err := client.FindRelatedNotes(context.Background(), "main", "Hiển thị 3 icon xóa ẩn chỉnh sửa", "Dùng icon thùng rác đỏ", 3)
+	if err != nil {
+		t.Fatalf("FindRelatedNotes error: %v", err)
+	}
+	if len(related) != 1 || related[0].ID != "note123" {
+		t.Fatalf("expected only note123 related, got %+v", related)
+	}
+
+	unrelated, _, err := client.FindRelatedNotes(context.Background(), "main", "Hóa đơn tiền điện tháng 12", "Thanh toán EVN", 3)
+	if err != nil {
+		t.Fatalf("FindRelatedNotes unrelated error: %v", err)
+	}
+	if len(unrelated) != 0 {
+		t.Fatalf("expected no related notes for unrelated topic, got %+v", unrelated)
 	}
 }

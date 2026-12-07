@@ -81,7 +81,7 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 
 	srv.Register(mcpproto.Tool{
 		Name:        "sys_get_vitals",
-		Description: "Read homeserver310306 CPU, RAM/Swap, disk, systemd & Docker status.",
+		Description: "Read homeserver310306 CPU usage %, RAM/Swap, Disk usage, systemd & Docker status (report CPU as % and Disk without mount path '/').",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

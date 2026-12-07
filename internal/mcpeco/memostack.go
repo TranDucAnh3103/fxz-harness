@@ -15,9 +15,11 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
@@ -396,6 +398,221 @@ func (c *MemoClient) CreateNote(ctx context.Context, account, title, content str
 	note := mapToMemoNote(node)
 	note.Content, note.HasSecrets = MaskSensitiveMemo(note.Title, note.Content, note.Tags)
 	return note, alias, nil
+}
+
+// UpdateNote updates an existing note in MemoStack by ID (PUT /api/notes/:id).
+func (c *MemoClient) UpdateNote(ctx context.Context, account, noteID, title, content string, tags []string) (MemoNote, string, error) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return MemoNote{}, "", errors.New("note_id is required")
+	}
+	payload := map[string]any{}
+	if t := strings.TrimSpace(title); t != "" {
+		payload["title"] = t
+	}
+	if strings.TrimSpace(content) != "" {
+		payload["content"] = content
+	}
+	if len(tags) > 0 {
+		payload["tags"] = tags
+	}
+	if len(payload) == 0 {
+		return MemoNote{}, "", errors.New("at least one of title, content, or tags is required")
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPut, "/api/notes/"+url.PathEscape(id), payload)
+	if err != nil {
+		return MemoNote{}, alias, err
+	}
+	var env map[string]any
+	_ = json.Unmarshal(raw, &env)
+	node := env
+	if d, ok := env["data"].(map[string]any); ok {
+		node = d
+	} else if n, ok := env["note"].(map[string]any); ok {
+		node = n
+	}
+	note := mapToMemoNote(node)
+	note.Content, note.HasSecrets = MaskSensitiveMemo(note.Title, note.Content, note.Tags)
+	return note, alias, nil
+}
+
+// FindRelatedNotes checks existing MemoStack notes for close title/content matches
+// so callers can ask the user before accidentally creating duplicate notes.
+func (c *MemoClient) FindRelatedNotes(ctx context.Context, account, title, content string, limit int) ([]MemoNote, string, error) {
+	if limit <= 0 || limit > 10 {
+		limit = 3
+	}
+	query := strings.TrimSpace(title)
+	if query == "" {
+		r := []rune(strings.TrimSpace(content))
+		if len(r) > 80 {
+			r = r[:80]
+		}
+		query = string(r)
+	}
+	if query == "" {
+		return nil, "", nil
+	}
+
+	candidates := make(map[string]MemoNote)
+	semanticIDs := make(map[string]bool)
+	var alias string
+	var lastErr error
+
+	if semNotes, a, err := c.SearchNotes(ctx, account, query, "semantic", 5); err == nil {
+		if a != "" {
+			alias = a
+		}
+		for _, n := range semNotes {
+			if n.ID != "" {
+				candidates[n.ID] = n
+				semanticIDs[n.ID] = true
+			}
+		}
+	} else {
+		lastErr = err
+	}
+
+	if listed, a, err := c.ListNotes(ctx, account, "", "", 12); err == nil {
+		if alias == "" && a != "" {
+			alias = a
+		}
+		for _, n := range listed {
+			if n.ID != "" {
+				if _, exists := candidates[n.ID]; !exists {
+					candidates[n.ID] = n
+				}
+			}
+		}
+	} else if len(candidates) == 0 {
+		lastErr = err
+	}
+
+	if len(candidates) == 0 {
+		return nil, alias, lastErr
+	}
+
+	type scoredNote struct {
+		note  MemoNote
+		score float64
+	}
+	var scored []scoredNote
+	for id, cand := range candidates {
+		score, overlap := relatedNoteScore(title, content, cand)
+		if semanticIDs[id] && (overlap >= 1 || score >= 0.30) {
+			if score < 0.45 {
+				score = 0.45
+			}
+		}
+		if score >= 0.35 {
+			scored = append(scored, scoredNote{note: cand, score: score})
+		}
+	}
+
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].note.UpdatedAt > scored[j].note.UpdatedAt
+	})
+
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	out := make([]MemoNote, len(scored))
+	for i, s := range scored {
+		out[i] = s.note
+	}
+	return out, alias, nil
+}
+
+var memoStopWords = map[string]bool{
+	"là": true, "của": true, "cho": true, "và": true, "các": true, "một": true,
+	"những": true, "này": true, "kia": true, "đó": true, "note": true, "ghi": true,
+	"chú": true, "bằng": true, "với": true, "trong": true, "trên": true, "khi": true,
+	"the": true, "and": true, "for": true, "with": true, "from": true, "into": true,
+}
+
+func tokenizeMemoText(s string) map[string]bool {
+	tokens := make(map[string]bool)
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		w := cur.String()
+		cur.Reset()
+		if len([]rune(w)) >= 2 && !memoStopWords[w] {
+			tokens[w] = true
+		}
+	}
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return tokens
+}
+
+func countTokenOverlap(a, b map[string]bool) int {
+	overlap := 0
+	for k := range a {
+		if b[k] {
+			overlap++
+		}
+	}
+	return overlap
+}
+
+func relatedNoteScore(queryTitle, queryContent string, cand MemoNote) (float64, int) {
+	qt := strings.ToLower(strings.TrimSpace(queryTitle))
+	ct := strings.ToLower(strings.TrimSpace(cand.Title))
+	if qt != "" && ct != "" && len([]rune(qt)) >= 4 && len([]rune(ct)) >= 4 {
+		if qt == ct {
+			return 1.0, 4
+		}
+		if strings.Contains(qt, ct) || strings.Contains(ct, qt) {
+			return 0.85, 3
+		}
+	}
+
+	qTitleTokens := tokenizeMemoText(queryTitle)
+	cTitleTokens := tokenizeMemoText(cand.Title)
+	titleOverlap := countTokenOverlap(qTitleTokens, cTitleTokens)
+	bestScore := 0.0
+	if len(qTitleTokens) > 0 && len(cTitleTokens) > 0 && titleOverlap > 0 {
+		minLen := len(qTitleTokens)
+		if len(cTitleTokens) < minLen {
+			minLen = len(cTitleTokens)
+		}
+		ratio := float64(titleOverlap) / float64(minLen)
+		if ratio >= 0.35 && (titleOverlap >= 2 || len(qTitleTokens) == 1) {
+			bestScore = ratio
+		}
+	}
+
+	qAllTokens := tokenizeMemoText(queryTitle + " " + queryContent)
+	cAllTokens := tokenizeMemoText(cand.Title + " " + cand.Content)
+	allOverlap := countTokenOverlap(qAllTokens, cAllTokens)
+	if len(qAllTokens) > 0 && len(cAllTokens) > 0 && allOverlap >= 2 {
+		minAll := len(qAllTokens)
+		if len(cAllTokens) < minAll {
+			minAll = len(cAllTokens)
+		}
+		ratio := float64(allOverlap) / float64(minAll)
+		if ratio >= 0.35 && ratio > bestScore {
+			bestScore = ratio
+		}
+	}
+
+	maxOverlap := titleOverlap
+	if allOverlap > maxOverlap {
+		maxOverlap = allOverlap
+	}
+	return bestScore, maxOverlap
 }
 
 func extractTokenFromJSON(raw []byte) string {

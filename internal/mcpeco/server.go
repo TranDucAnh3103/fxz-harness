@@ -127,13 +127,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	})
 
 	srv.Register(mcpproto.Tool{
-		Name:        "memo_create_note",
-		Description: "Create MemoStack note.",
+		Name:        "memo_update_note",
+		Description: "Update an existing MemoStack note by note_id (PUT /api/notes/:id). ALWAYS use this when editing/updating an existing note instead of memo_create_note.",
 		InputSchema: map[string]any{
 			"type":     "object",
-			"required": []string{"title", "content"},
+			"required": []string{"note_id"},
 			"properties": map[string]any{
 				"account": map[string]any{"type": "string"},
+				"note_id": map[string]any{"type": "string"},
 				"title":   map[string]any{"type": "string"},
 				"content": map[string]any{"type": "string"},
 				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -142,12 +143,77 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
 				Account string   `json:"account"`
+				NoteID  string   `json:"note_id"`
 				Title   string   `json:"title"`
 				Content string   `json:"content"`
 				Tags    []string `json:"tags"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			note, alias, err := memo.UpdateNote(ctx, in.Account, in.NoteID, in.Title, in.Content, in.Tags)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "updated": true, "note": note})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_create_note",
+		Description: "Create a NEW MemoStack note. Automatically checks for related existing notes unless force_create=true; if related notes exist, returns status='needs_confirmation' instead of creating a duplicate. NEVER use this when asked to edit an existing note (use memo_update_note).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"title", "content"},
+			"properties": map[string]any{
+				"account":      map[string]any{"type": "string"},
+				"title":        map[string]any{"type": "string"},
+				"content":      map[string]any{"type": "string"},
+				"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"force_create": map[string]any{"type": "boolean", "description": "Set true only after user explicitly chooses creating a new note over editing existing related notes."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account     string   `json:"account"`
+				Title       string   `json:"title"`
+				Content     string   `json:"content"`
+				Tags        []string `json:"tags"`
+				ForceCreate bool     `json:"force_create"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if !in.ForceCreate {
+				if related, alias, relErr := memo.FindRelatedNotes(ctx, in.Account, in.Title, in.Content, 3); relErr == nil && len(related) > 0 {
+					relatedItems := make([]map[string]any, 0, len(related))
+					for _, r := range related {
+						preview := r.Content
+						if pr := []rune(strings.TrimSpace(preview)); len(pr) > 120 {
+							preview = string(pr[:120]) + "..."
+						}
+						relatedItems = append(relatedItems, map[string]any{
+							"id":         r.ID,
+							"title":      r.Title,
+							"updated_at": r.UpdatedAt,
+							"preview":    preview,
+						})
+					}
+					return marshalJSON(map[string]any{
+						"status":        "needs_confirmation",
+						"created":       false,
+						"reason":        "related_note_exists",
+						"account":       alias,
+						"related_notes": relatedItems,
+						"proposed": map[string]any{
+							"account": alias,
+							"title":   in.Title,
+							"content": in.Content,
+							"tags":    in.Tags,
+						},
+						"message": "Đã tìm thấy ghi chú liên quan trong MemoStack. Cần người dùng chọn Sửa ghi chú cũ hay Tạo mới.",
+					})
+				}
 			}
 			note, alias, err := memo.CreateNote(ctx, in.Account, in.Title, in.Content, in.Tags)
 			if err != nil {
@@ -549,14 +615,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	// --- 9Router Quota & Provider Onboarding (5 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "router_get_quota",
-		Description: "Check 9Router provider quota & tier.",
+		Description: "Check 9Router provider quota & tier (compact inline summary).",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			items, err := nr.FetchAllQuotas(ctx)
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"count": len(items), "quotas": items, "dashboard_url": NineRouterTailscaleURL})
+			return marshalJSON(CompactQuotaSummary(items, NineRouterTailscaleURL))
 		},
 	})
 
@@ -648,22 +714,53 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "router_manage_connection",
-		Description: "Test, enable, disable, or delete 9Router-Go connection by ID.",
+		Description: "Test, enable, disable, or delete 9Router-Go connection by ID (PIN required for disable/delete).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"connection_id", "action"},
 			"properties": map[string]any{
 				"connection_id": map[string]any{"type": "string"},
 				"action":        map[string]any{"type": "string", "enum": []string{"test", "enable", "disable", "delete"}},
+				"pin":           map[string]any{"type": "string", "description": "6-digit Root PIN (required for disable/delete unless session unlocked)"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
 				ConnectionID string `json:"connection_id"`
 				Action       string `json:"action"`
+				PIN          string `json:"pin"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			act := strings.ToLower(strings.TrimSpace(in.Action))
+			if act == "delete" || act == "disable" {
+				pinOK := false
+				pinReason := "yêu cầu xác thực Root PIN 6 số còn hạn 5 phút trước khi tắt/xóa kết nối 9Router"
+				if v != nil {
+					if strings.TrimSpace(in.PIN) != "" {
+						if _, err := v.VerifyFreshSensitivePIN("owner", in.PIN, "router_manage_connection "+act+":"+in.ConnectionID); err != nil {
+							pinReason = err.Error()
+						} else {
+							pinOK = true
+						}
+					} else if _, ok, err := v.HasFreshSensitiveApproval("owner"); err != nil {
+						pinReason = err.Error()
+					} else {
+						pinOK = ok
+					}
+				} else {
+					pinReason = "vault chưa khởi tạo"
+				}
+				if !pinOK {
+					return marshalJSON(map[string]any{
+						"blocked_requires_pin": true,
+						"action":               act,
+						"connection_id":        in.ConnectionID,
+						"reason":               pinReason,
+						"instruction":          "Xác thực Root PIN 6 số qua `/sec-verify-pin` (hoặc truyền pin trong voice) trước khi tắt/xóa kết nối 9Router.",
+					})
+				}
 			}
 			out, err := nr.ManageConnection(ctx, in.ConnectionID, in.Action)
 			if err != nil {

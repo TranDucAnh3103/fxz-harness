@@ -103,8 +103,11 @@ func (v *Vault) VerifyFreshSensitivePIN(userID, pin, purpose string) (time.Time,
 	if !isSixDigitPIN(normPIN) {
 		return time.Time{}, ErrInvalidPIN
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return time.Time{}, err
@@ -150,8 +153,11 @@ func (v *Vault) VerifyFreshSensitivePIN(userID, pin, purpose string) (time.Time,
 
 // HasFreshSensitiveApproval checks whether userID verified their 6-digit Root PIN within the last 5 minutes.
 func (v *Vault) HasFreshSensitiveApproval(userID string) (time.Time, bool, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer unlock()
 	p, _, err := v.loadLocked()
 	if err != nil {
 		return time.Time{}, false, err
@@ -169,9 +175,12 @@ func (v *Vault) HasFreshSensitiveApproval(userID string) (time.Time, bool, error
 			return exp, true, nil
 		}
 	}
-	for _, appr := range p.SensitiveApprovals {
-		if exp, err := time.Parse(time.RFC3339, appr.ExpiresAt); err == nil && now.Before(exp) {
-			return exp, true, nil
+	// Only fall back to "owner" key when caller passed an explicit Discord ID and owner-scoped verification was used via voice/internal API.
+	if uid != "owner" {
+		if appr, ok := p.SensitiveApprovals["owner"]; ok {
+			if exp, err := time.Parse(time.RFC3339, appr.ExpiresAt); err == nil && now.Before(exp) {
+				return exp, true, nil
+			}
 		}
 	}
 	return time.Time{}, false, nil
@@ -179,8 +188,11 @@ func (v *Vault) HasFreshSensitiveApproval(userID string) (time.Time, bool, error
 
 // RevokeSensitiveApprovals immediately clears all active 5-minute high-trust windows.
 func (v *Vault) RevokeSensitiveApprovals() error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -195,8 +207,11 @@ func (v *Vault) CreateOTPChallenge(purpose, detail, sentToEmail string) (challen
 	if purpose == "" {
 		purpose = "reset_pin"
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return "", "", time.Time{}, err
@@ -241,8 +256,11 @@ func (v *Vault) VerifyOTPChallenge(challengeID, purpose, rawCode string) (OTPCha
 	}
 	purpose = strings.ToLower(strings.TrimSpace(purpose))
 
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return OTPChallenge{}, err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return OTPChallenge{}, err
@@ -312,8 +330,11 @@ func (v *Vault) ResetRootPINWithOTP(rawOTP, rawNewPIN string) error {
 	if err != nil {
 		return err
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -344,8 +365,11 @@ func (v *Vault) ChangeRootPINWithOTP(rawOldPIN, rawNewPIN, rawOTP string) error 
 	if err != nil {
 		return err
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
 		return err
@@ -353,7 +377,20 @@ func (v *Vault) ChangeRootPINWithOTP(rawOldPIN, rawNewPIN, rawOTP string) error 
 	if p.RootPIN.HashHex == "" {
 		return ErrPINNotSet
 	}
+	now := v.nowFunc().UTC()
+	if p.RootPIN.LockedUntil != "" {
+		if lu, err := time.Parse(time.RFC3339, p.RootPIN.LockedUntil); err == nil && now.Before(lu) {
+			return fmt.Errorf("%w (thử lại sau %s)", ErrPINLocked, lu.Sub(now).Round(time.Second))
+		}
+		p.RootPIN.LockedUntil = ""
+	}
 	if !verifyPINHash(oldPIN, p.RootPIN) {
+		p.RootPIN.FailedAttempts++
+		if p.RootPIN.FailedAttempts >= maxFailedPIN {
+			p.RootPIN.LockedUntil = now.Add(pinLockDuration).Format(time.RFC3339)
+			p.RootPIN.FailedAttempts = 0
+		}
+		_ = v.saveLocked(p, key)
 		return ErrWrongPIN
 	}
 	salt := make([]byte, 16)

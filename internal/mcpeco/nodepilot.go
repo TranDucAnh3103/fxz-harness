@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/store"
@@ -45,6 +48,9 @@ type NodePilotClient struct {
 	store       *store.Store
 	hsccDBPath  string
 	ownerUserID string
+
+	hsccMu sync.Mutex
+	hsccDB *sql.DB
 }
 
 // NewNodePilotClient creates a NodePilot/VPS controller.
@@ -63,15 +69,25 @@ func NewNodePilotClient(v *vault.Vault, st *store.Store, hsccDBPath, ownerUserID
 // Overview returns live NodePilot targets, systemd states, Docker containers, images, and tunnel URLs.
 func (c *NodePilotClient) Overview(ctx context.Context) (map[string]any, error) {
 	services := []string{"9router", "picoclaw", "webhook-bridge", "mysql", "docker", "hscc-api", "tunnel-wavelink", "tunnel-memostack", "tunnel-nodepilot"}
-	svcStates := make(map[string]string, len(services))
-	for _, s := range services {
-		svcStates[s] = systemctlIsActive(ctx, s)
-	}
+	svcStates := systemctlIsActiveBatch(ctx, services)
 
-	containers := runLines(ctx, "docker", "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}")
-	images := runLines(ctx, "docker", "images", "--format", "{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}")
-
-	targets := c.readManagedTargets(ctx)
+	var containers, images []string
+	var targets []map[string]any
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		containers = runDockerLines(ctx, "ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}")
+	}()
+	go func() {
+		defer wg.Done()
+		images = runDockerLines(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}")
+	}()
+	go func() {
+		defer wg.Done()
+		targets = c.readManagedTargets(ctx)
+	}()
+	wg.Wait()
 	rootUnlocked := false
 	var sessionExpiry string
 	if c.vault != nil && c.ownerUserID != "" {
@@ -112,9 +128,16 @@ func ReadAllTunnelURLs() map[string]string {
 }
 
 func readLastTunnelURL(path string) string {
-	cmdCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, "tail", "-n", "120", path).Output()
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	const tailBytes int64 = 16 * 1024
+	if st, err := f.Stat(); err == nil && st.Size() > tailBytes {
+		_, _ = f.Seek(-tailBytes, io.SeekEnd)
+	}
+	out, err := io.ReadAll(io.LimitReader(f, tailBytes+1024))
 	if err != nil {
 		return ""
 	}
@@ -130,11 +153,10 @@ func (c *NodePilotClient) MetricsHistory(ctx context.Context, limit int) (map[st
 	if limit <= 0 || limit > 60 {
 		limit = 20
 	}
-	db, err := c.openHSCCReadOnly()
+	db, err := c.getHSCCReadOnly()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = db.Close() }()
 
 	cols, rows, err := queryGenericRows(ctx, db, `SELECT * FROM metric_samples ORDER BY rowid DESC LIMIT ?`, limit)
 	if err != nil {
@@ -153,8 +175,7 @@ func (c *NodePilotClient) AuditAndBootHistory(ctx context.Context, limit int) (m
 		limit = 15
 	}
 	var auditRows, taskRows []map[string]any
-	if db, err := c.openHSCCReadOnly(); err == nil {
-		defer func() { _ = db.Close() }()
+	if db, err := c.getHSCCReadOnly(); err == nil {
 		_, auditRows, _ = queryGenericRows(ctx, db, `SELECT * FROM audit_events ORDER BY rowid DESC LIMIT ?`, limit)
 		_, taskRows, _ = queryGenericRows(ctx, db, `SELECT * FROM task_executions ORDER BY rowid DESC LIMIT ?`, limit)
 	}
@@ -169,31 +190,36 @@ func (c *NodePilotClient) AuditAndBootHistory(ctx context.Context, limit int) (m
 	}, nil
 }
 
+func normalizeServiceTarget(target string) string {
+	return strings.TrimSuffix(strings.TrimSpace(target), ".service")
+}
+
 // ServiceLogs fetches the last lines of an allowlisted systemd unit or Docker container.
 func (c *NodePilotClient) ServiceLogs(ctx context.Context, target string, lines int) (string, error) {
-	target = strings.TrimSpace(target)
+	rawTarget := strings.TrimSpace(target)
+	normSvc := normalizeServiceTarget(rawTarget)
 	if lines <= 0 || lines > 100 {
 		lines = 40
 	}
-	if allowedSystemdServices[target] || target == "picoclaw" {
+	if allowedSystemdServices[normSvc] || normSvc == "picoclaw" {
 		cmdCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(cmdCtx, "journalctl", "-u", target, "-n", fmt.Sprintf("%d", lines), "--no-pager").CombinedOutput()
+		out, err := exec.CommandContext(cmdCtx, "journalctl", "-u", normSvc, "-n", fmt.Sprintf("%d", lines), "--no-pager").CombinedOutput()
 		if err != nil {
-			return "", fmt.Errorf("journalctl %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+			return "", fmt.Errorf("journalctl %s: %w (%s)", normSvc, err, strings.TrimSpace(string(out)))
 		}
 		return string(out), nil
 	}
-	if allowedDockerContainers[target] {
+	if allowedDockerContainers[rawTarget] {
 		cmdCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(cmdCtx, "docker", "logs", "--tail", fmt.Sprintf("%d", lines), target).CombinedOutput()
+		out, err := runDockerCombined(cmdCtx, "logs", "--tail", fmt.Sprintf("%d", lines), rawTarget)
 		if err != nil {
-			return "", fmt.Errorf("docker logs %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+			return "", fmt.Errorf("docker logs %s: %w (%s)", rawTarget, err, strings.TrimSpace(string(out)))
 		}
 		return string(out), nil
 	}
-	return "", fmt.Errorf("target %q không nằm trong allowlist quan sát log", target)
+	return "", fmt.Errorf("target %q không nằm trong allowlist quan sát log", rawTarget)
 }
 
 // ControlService runs start/stop/restart on an allowlisted systemd service or Docker container after Root PIN check.
@@ -215,17 +241,18 @@ func (c *NodePilotClient) ControlService(ctx context.Context, userID, pin, kind,
 
 	switch kind {
 	case "systemd", "service":
-		if !allowedSystemdServices[name] {
+		normSvc := normalizeServiceTarget(name)
+		if !allowedSystemdServices[normSvc] {
 			return nil, fmt.Errorf("service %q không nằm trong allowlist điều khiển", name)
 		}
-		out, err := exec.CommandContext(cmdCtx, "sudo", "-n", "systemctl", action, name).CombinedOutput()
+		out, err := exec.CommandContext(cmdCtx, "sudo", "-n", "/usr/bin/systemctl", action, normSvc).CombinedOutput()
 		if err != nil {
-			return nil, fmt.Errorf("systemctl %s %s failed: %w (%s)", action, name, err, strings.TrimSpace(string(out)))
+			return nil, fmt.Errorf("systemctl %s %s failed: %w (%s)", action, normSvc, err, strings.TrimSpace(string(out)))
 		}
-		state := systemctlIsActive(ctx, name)
+		state := systemctlIsActive(ctx, normSvc)
 		return map[string]any{
 			"kind":        "systemd",
-			"target":      name,
+			"target":      normSvc,
 			"action":      action,
 			"state":       state,
 			"tunnel_urls": ReadAllTunnelURLs(),
@@ -235,7 +262,7 @@ func (c *NodePilotClient) ControlService(ctx context.Context, userID, pin, kind,
 		if !allowedDockerContainers[name] {
 			return nil, fmt.Errorf("container %q không nằm trong allowlist điều khiển", name)
 		}
-		out, err := exec.CommandContext(cmdCtx, "docker", action, name).CombinedOutput()
+		out, err := runDockerCombined(cmdCtx, action, name)
 		if err != nil {
 			return nil, fmt.Errorf("docker %s %s failed: %w (%s)", action, name, err, strings.TrimSpace(string(out)))
 		}
@@ -323,17 +350,28 @@ func (c *NodePilotClient) authorize(userID, pin string) error {
 	return c.vault.VerifyPINOrSession(uid, pin)
 }
 
-func (c *NodePilotClient) openHSCCReadOnly() (*sql.DB, error) {
+func (c *NodePilotClient) getHSCCReadOnly() (*sql.DB, error) {
+	c.hsccMu.Lock()
+	defer c.hsccMu.Unlock()
+	if c.hsccDB != nil {
+		return c.hsccDB, nil
+	}
 	dsn := fmt.Sprintf("file:%s?mode=ro&_busy_timeout=3000", c.hsccDBPath)
-	return sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	c.hsccDB = db
+	return db, nil
 }
 
 func (c *NodePilotClient) readManagedTargets(ctx context.Context) []map[string]any {
-	db, err := c.openHSCCReadOnly()
+	db, err := c.getHSCCReadOnly()
 	if err != nil {
 		return nil
 	}
-	defer func() { _ = db.Close() }()
 	_, rows, err := queryGenericRows(ctx, db, `SELECT * FROM managed_targets LIMIT 25`)
 	if err != nil {
 		return nil
@@ -374,6 +412,28 @@ func queryGenericRows(ctx context.Context, db *sql.DB, query string, args ...any
 	return cols, out, rows.Err()
 }
 
+func systemctlIsActiveBatch(ctx context.Context, names []string) map[string]string {
+	outMap := make(map[string]string, len(names))
+	if len(names) == 0 {
+		return outMap
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	args := append([]string{"is-active"}, names...)
+	out, _ := exec.CommandContext(cmdCtx, "systemctl", args...).Output()
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for i, name := range names {
+		state := "inactive"
+		if i < len(lines) {
+			if s := strings.TrimSpace(lines[i]); s != "" {
+				state = s
+			}
+		}
+		outMap[name] = state
+	}
+	return outMap
+}
+
 func systemctlIsActive(ctx context.Context, name string) string {
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -386,6 +446,32 @@ func systemctlIsActive(ctx context.Context, name string) string {
 		return "inactive"
 	}
 	return "unknown"
+}
+
+func runDockerCombined(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	if err != nil && (strings.Contains(strings.ToLower(string(out)), "permission denied") || strings.Contains(strings.ToLower(string(out)), "cannot connect to the docker daemon")) {
+		sudoArgs := append([]string{"-n", "/usr/bin/docker"}, args...)
+		return exec.CommandContext(ctx, "sudo", sudoArgs...).CombinedOutput()
+	}
+	return out, err
+}
+
+func runDockerLines(ctx context.Context, args ...string) []string {
+	cmdCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, err := runDockerCombined(cmdCtx, args...)
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		l = strings.TrimSpace(l)
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
 }
 
 func runLines(ctx context.Context, bin string, args ...string) []string {

@@ -7,32 +7,28 @@ import (
 	"os"
 )
 
-// SystemVitals reports simulated homeserver vitals during local Windows development.
-type SystemVitals struct {
-	Platform         string            `json:"platform"`
-	Hostname         string            `json:"hostname"`
-	LoadAvg          string            `json:"load_avg"`
-	RAMTotalMiB      uint64            `json:"ram_total_mib"`
-	RAMAvailMiB      uint64            `json:"ram_avail_mib"`
-	SwapTotalMiB     uint64            `json:"swap_total_mib"`
-	SwapFreeMiB      uint64            `json:"swap_free_mib"`
-	DiskRootUsedPct  float64           `json:"disk_root_used_pct"`
-	SystemdServices  map[string]string `json:"systemd_services,omitempty"`
-	DockerContainers map[string]string `json:"docker_containers,omitempty"`
+// ReadCPUUsagePct returns simulated CPU usage percentage on Windows local dev.
+func ReadCPUUsagePct(_ context.Context) float64 {
+	return 8.5
 }
 
 // ReadSystemVitals returns mock vitals on Windows so local dev never fails on /proc or systemctl.
 func ReadSystemVitals(_ context.Context, includeServices, includeDocker bool) (SystemVitals, error) {
 	host, _ := os.Hostname()
 	v := SystemVitals{
-		Platform:        "windows-dev-mock",
-		Hostname:        host,
-		LoadAvg:         "0.08 0.05 0.01",
-		RAMTotalMiB:     3594,
-		RAMAvailMiB:     2310,
-		SwapTotalMiB:    3584,
-		SwapFreeMiB:     3583,
-		DiskRootUsedPct: 5.0,
+		Platform:     "windows-dev-mock",
+		Hostname:     host,
+		CPUUsedPct:   8.5,
+		CPUCores:     2,
+		RAMTotalMiB:  3594,
+		RAMUsedMiB:   1284,
+		RAMAvailMiB:  2310,
+		RAMUsedPct:   35.7,
+		SwapTotalMiB: 3584,
+		SwapFreeMiB:  3583,
+		DiskUsedGiB:  16.0,
+		DiskTotalGiB: 291.0,
+		DiskUsedPct:  5.5,
 	}
 	if includeServices {
 		v.SystemdServices = map[string]string{

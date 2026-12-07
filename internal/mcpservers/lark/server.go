@@ -11,57 +11,9 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/pkg/version"
 )
 
-// RegisterTools registers all Lark MCP tools onto srv.
+// RegisterTools registers Lark Tasks and Study Schedule Bitable MCP tools onto srv.
+// Personal calendar events are handled exclusively by Google Calendar.
 func RegisterTools(srv *mcpproto.Server, client *Client) {
-	srv.Register(mcpproto.Tool{
-		Name:        "lark_get_schedule",
-		Description: "Fetch Lark calendar events (ICT, max 14d).",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"start_date": map[string]any{
-					"type":        "string",
-					"description": "YYYY-MM-DD (default today ICT)",
-				},
-				"end_date": map[string]any{
-					"type":        "string",
-					"description": "YYYY-MM-DD",
-				},
-			},
-		},
-		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
-			var in struct {
-				StartDate string `json:"start_date"`
-				EndDate   string `json:"end_date"`
-			}
-			if len(raw) > 0 {
-				if err := json.Unmarshal(raw, &in); err != nil {
-					return "", fmt.Errorf("invalid arguments: %w", err)
-				}
-			}
-			today := time.Now().In(client.loc).Format("2006-01-02")
-			if in.StartDate == "" {
-				in.StartDate = today
-			}
-			if in.EndDate == "" {
-				in.EndDate = in.StartDate
-			}
-			events, err := client.GetSchedule(ctx, in.StartDate, in.EndDate)
-			if err != nil {
-				return "", err
-			}
-			b, err := json.Marshal(map[string]any{
-				"start_date": in.StartDate,
-				"end_date":   in.EndDate,
-				"events":     events,
-			})
-			if err != nil {
-				return "", fmt.Errorf("marshal lark schedule: %w", err)
-			}
-			return string(b), nil
-		},
-	})
-
 	srv.Register(mcpproto.Tool{
 		Name:        "lark_list_tasks",
 		Description: "List personal Lark tasks (ICT due dates).",

@@ -1,33 +1,42 @@
 [Unit]
-Description=PicoClaw AI Agent Gateway (Discord + ReAct + Cron + MCP)
-After=network-online.target tailscaled.service 9router.service
-Wants=network-online.target 9router.service
+Description=PicoClaw AI Agent Gateway (Discord + Realtime Voice + Encrypted IPC + Unified MCP)
+After=network-online.target tailscaled.service 9router.service webhook-bridge.service
+Wants=network-online.target 9router.service webhook-bridge.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=stephen
-Group=stephen
+User=harness
+Group=harness
 WorkingDirectory=/opt/harness-agent/data
 
 EnvironmentFile=-/opt/harness-agent/config/harness.env
+Environment="HOME=/opt/harness-agent/data"
 Environment="TZ=Asia/Ho_Chi_Minh"
-Environment="GOMEMLIMIT=45MiB"
+Environment="GOMEMLIMIT=40MiB"
 Environment="GOGC=50"
 Environment="PICOCLAW_CONFIG=/opt/harness-agent/config/picoclaw-config.json"
 Environment="FXZ_DISCORD_POLICY_FILE=/opt/harness-agent/config/discord-policy.json"
 Environment="FXZ_VAULT_API_URL=http://127.0.0.1:8090"
+Environment="FXZ_IPC_KEY_FILE=/opt/harness-agent/secrets/ipc.key"
+Environment="GROQ_API_KEY_ENC_FILE=/opt/harness-agent/secrets/groq.key.enc"
+Environment="GROQ_WHISPER_MODEL=whisper-large-v3-turbo"
+Environment="DISCORD_AUTO_VOICE_CHANNEL_ID=1578934657297285212"
+Environment="DISCORD_VOICE_TRANSCRIPT_CHANNEL_ID=1578934659344113807"
+Environment="GEMINI_API_KEY_ENC_FILE=/opt/harness-agent/secrets/gemini.key.enc"
+Environment="GEMINI_LIVE_MODEL=models/gemini-2.5-flash-native-audio-latest"
+Environment="GEMINI_LIVE_VOICE=Charon"
 
 ExecStart=/opt/harness-agent/current/bin/picoclaw gateway
 
 Restart=always
 RestartSec=5s
-StartLimitIntervalSec=300
-StartLimitBurst=5
 TimeoutStopSec=15s
 
-MemoryHigh=95M
-MemoryMax=150M
-CPUQuota=80%
+MemoryHigh=120M
+MemoryMax=180M
+CPUQuota=85%
 TasksMax=64
 
 PrivateTmp=true

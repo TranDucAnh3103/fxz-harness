@@ -11,27 +11,48 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
 type GoogleWorkspaceClient struct {
 	vault *vault.Vault
 	http  *http.Client
+
+	tokMu     sync.Mutex
+	cachedTok string
+	tokExpiry time.Time
 }
 
 func NewGoogleWorkspaceClient(v *vault.Vault) *GoogleWorkspaceClient {
 	return &GoogleWorkspaceClient{
 		vault: v,
-		http:  &http.Client{Timeout: 20 * time.Second},
+		http:  httputil.NewLowMemClient(20 * time.Second),
 	}
+}
+
+func (g *GoogleWorkspaceClient) invalidateToken() {
+	g.tokMu.Lock()
+	g.cachedTok = ""
+	g.tokExpiry = time.Time{}
+	g.tokMu.Unlock()
 }
 
 func (g *GoogleWorkspaceClient) accessToken(ctx context.Context) (string, error) {
 	if g.vault == nil {
 		return "", errors.New("vault chưa khởi tạo")
 	}
+	g.tokMu.Lock()
+	if g.cachedTok != "" && time.Now().Add(2*time.Minute).Before(g.tokExpiry) {
+		tok := g.cachedTok
+		g.tokMu.Unlock()
+		return tok, nil
+	}
+	g.tokMu.Unlock()
+
 	cfg, err := g.vault.GetGoogleWorkspaceOAuth()
 	if err != nil || cfg.RefreshToken == "" || cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return "", errors.New("chưa kết nối Gmail & Google Calendar — hãy chạy lệnh `/google-connect` trên Discord để cấp quyền OAuth 2.0")
@@ -58,39 +79,66 @@ func (g *GoogleWorkspaceClient) accessToken(ctx context.Context) (string, error)
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil || out.AccessToken == "" {
 		return "", errors.New("không nhận được google access_token")
 	}
+	ttl := time.Duration(out.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = 50 * time.Minute
+	}
+	g.tokMu.Lock()
+	g.cachedTok = out.AccessToken
+	g.tokExpiry = time.Now().Add(ttl)
+	g.tokMu.Unlock()
 	return out.AccessToken, nil
 }
 
 func (g *GoogleWorkspaceClient) doAPI(ctx context.Context, method, fullURL string, body any) ([]byte, error) {
-	tok, err := g.accessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var rdr io.Reader
+	var bodyBytes []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rdr = bytes.NewReader(b)
+		bodyBytes, _ = json.Marshal(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, rdr)
+	attempt := func() ([]byte, int, error) {
+		tok, err := g.accessToken(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		var rdr io.Reader
+		if bodyBytes != nil {
+			rdr = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, fullURL, rdr)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if bodyBytes != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := g.http.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		return raw, resp.StatusCode, nil
+	}
+
+	raw, status, err := attempt()
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if status == http.StatusUnauthorized {
+		g.invalidateToken()
+		raw, status, err = attempt()
+		if err != nil {
+			return nil, err
+		}
 	}
-	resp, err := g.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("google api %s HTTP %d: %s", method, resp.StatusCode, strings.TrimSpace(string(raw)))
+	if status >= 300 {
+		return nil, fmt.Errorf("google api %s HTTP %d: %s", method, status, strings.TrimSpace(string(raw)))
 	}
 	return raw, nil
 }
@@ -116,40 +164,61 @@ func (g *GoogleWorkspaceClient) GmailSearch(ctx context.Context, query string, m
 		} `json:"messages"`
 	}
 	_ = json.Unmarshal(raw, &list)
-	out := make([]map[string]any, 0, len(list.Messages))
-	for _, m := range list.Messages {
-		metaRaw, err := g.doAPI(ctx, http.MethodGet,
-			"https://gmail.googleapis.com/gmail/v1/users/me/messages/"+url.PathEscape(m.ID)+"?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date",
-			nil)
-		if err != nil {
-			continue
-		}
-		var msg struct {
-			ID      string `json:"id"`
-			Snippet string `json:"snippet"`
-			Payload struct {
-				Headers []struct {
-					Name  string `json:"name"`
-					Value string `json:"value"`
-				} `json:"headers"`
-			} `json:"payload"`
-		}
-		_ = json.Unmarshal(metaRaw, &msg)
-		item := map[string]any{
-			"id":      msg.ID,
-			"snippet": msg.Snippet,
-		}
-		for _, h := range msg.Payload.Headers {
-			switch strings.ToLower(h.Name) {
-			case "subject":
-				item["subject"] = h.Value
-			case "from":
-				item["from"] = h.Value
-			case "date":
-				item["date"] = h.Value
+	if len(list.Messages) == 0 {
+		return []map[string]any{}, nil
+	}
+
+	// Fetch message metadata concurrently (bounded to 4 workers) reusing the cached OAuth token.
+	items := make([]map[string]any, len(list.Messages))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for idx, m := range list.Messages {
+		wg.Add(1)
+		go func(i int, msgID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			metaRaw, err := g.doAPI(ctx, http.MethodGet,
+				"https://gmail.googleapis.com/gmail/v1/users/me/messages/"+url.PathEscape(msgID)+"?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date",
+				nil)
+			if err != nil {
+				return
 			}
+			var msg struct {
+				ID      string `json:"id"`
+				Snippet string `json:"snippet"`
+				Payload struct {
+					Headers []struct {
+						Name  string `json:"name"`
+						Value string `json:"value"`
+					} `json:"headers"`
+				} `json:"payload"`
+			}
+			_ = json.Unmarshal(metaRaw, &msg)
+			item := map[string]any{
+				"id":      msg.ID,
+				"snippet": msg.Snippet,
+			}
+			for _, h := range msg.Payload.Headers {
+				switch strings.ToLower(h.Name) {
+				case "subject":
+					item["subject"] = h.Value
+				case "from":
+					item["from"] = h.Value
+				case "date":
+					item["date"] = h.Value
+				}
+			}
+			items[i] = item
+		}(idx, m.ID)
+	}
+	wg.Wait()
+
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		if it != nil {
+			out = append(out, it)
 		}
-		out = append(out, item)
 	}
 	return out, nil
 }

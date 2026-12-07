@@ -246,6 +246,24 @@ func (d *DiscordAdminClient) RemoveBot(ctx context.Context, botTarget, pin strin
 	return map[string]any{"ok": true, "removed_bot_id": foundID, "removed_bot_name": foundName}, nil
 }
 
+func loadProtectedChannels() map[string]string {
+	policyPath := strings.TrimSpace(os.Getenv("FXZ_DISCORD_POLICY_FILE"))
+	if policyPath == "" {
+		policyPath = "/opt/harness-agent/config/discord-policy.json"
+	}
+	raw, err := os.ReadFile(policyPath)
+	if err != nil {
+		return nil
+	}
+	var doc struct {
+		ProtectedChannels map[string]string `json:"protected_channels"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	return doc.ProtectedChannels
+}
+
 func (d *DiscordAdminClient) ManageChannel(ctx context.Context, action, name, kind, parentID, channelID, topic, pin string) (map[string]any, error) {
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
@@ -297,6 +315,17 @@ func (d *DiscordAdminClient) ManageChannel(ctx context.Context, action, name, ki
 		if strings.TrimSpace(channelID) == "" || strings.TrimSpace(name) == "" {
 			return nil, errors.New("channel_id và name là bắt buộc khi đổi tên kênh")
 		}
+		if prot := loadProtectedChannels(); prot != nil {
+			if label, isProt := prot[strings.TrimSpace(channelID)]; isProt {
+				if err := d.ensureSensitivePIN(pin, "discord_rename_protected_channel:"+label); err != nil {
+					return map[string]any{
+						"blocked_requires_pin": true,
+						"reason":               err.Error(),
+						"instruction":          fmt.Sprintf("Đổi tên kênh cốt lõi %s bắt buộc xác thực mã PIN Root 6 số.", label),
+					}, nil
+				}
+			}
+		}
 		payload := map[string]any{"name": strings.TrimSpace(name)}
 		if strings.TrimSpace(topic) != "" {
 			payload["topic"] = strings.TrimSpace(topic)
@@ -310,15 +339,25 @@ func (d *DiscordAdminClient) ManageChannel(ctx context.Context, action, name, ki
 		return map[string]any{"ok": true, "id": out["id"], "name": out["name"]}, nil
 
 	case "delete":
+		if strings.TrimSpace(channelID) == "" {
+			return nil, errors.New("channel_id là bắt buộc khi xóa kênh")
+		}
+		if prot := loadProtectedChannels(); prot != nil {
+			if label, isProt := prot[strings.TrimSpace(channelID)]; isProt {
+				return map[string]any{
+					"ok":                false,
+					"blocked_protected": true,
+					"channel_id":        strings.TrimSpace(channelID),
+					"reason":            fmt.Sprintf("Kênh %s nằm trong danh sách protected_channels của discord-policy.json; từ chối xóa để bảo vệ hệ thống.", label),
+				}, nil
+			}
+		}
 		if err := d.ensureSensitivePIN(pin, "discord_delete_channel"); err != nil {
 			return map[string]any{
 				"blocked_requires_pin": true,
 				"reason":               err.Error(),
 				"instruction":          "Xóa kênh Discord bắt buộc xác thực mã PIN Root 6 số (/sec-verify-pin hoặc đọc mã PIN qua giọng nói trong jarvis-voice).",
 			}, nil
-		}
-		if strings.TrimSpace(channelID) == "" {
-			return nil, errors.New("channel_id là bắt buộc khi xóa kênh")
 		}
 		raw, err := d.doAPI(ctx, http.MethodDelete, "/channels/"+url.PathEscape(strings.TrimSpace(channelID)), nil)
 		if err != nil {

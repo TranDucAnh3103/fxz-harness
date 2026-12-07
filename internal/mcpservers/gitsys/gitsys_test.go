@@ -143,3 +143,34 @@ func TestGitClientListOpenPRsAndHead(t *testing.T) {
 		t.Fatalf("unexpected GetGitHubPRHead: pr=%+v state=%s err=%v", pr, state, err)
 	}
 }
+
+func TestProcStatCPUUsageParsing(t *testing.T) {
+	s1 := "cpu  100 0 50 850 0 0 0 0 0 0\ncpu0 50 0 25 425 0 0 0 0 0 0\n"
+	s2 := "cpu  120 0 60 920 0 0 0 0 0 0\ncpu0 60 0 30 460 0 0 0 0 0 0\n"
+
+	t1, i1, ok1 := parseProcStatCPUTicks(s1)
+	if !ok1 || t1 != 1000 || i1 != 850 {
+		t.Fatalf("unexpected s1 parse: total=%d idle=%d ok=%v", t1, i1, ok1)
+	}
+	t2, i2, ok2 := parseProcStatCPUTicks(s2)
+	if !ok2 || t2 != 1100 || i2 != 920 {
+		t.Fatalf("unexpected s2 parse: total=%d idle=%d ok=%v", t2, i2, ok2)
+	}
+	if got := computeCPUUsagePct(t1, i1, t2, i2); got != 30.0 {
+		t.Fatalf("expected 30.0%% CPU usage, got %.1f%%", got)
+	}
+	if got := computeCPUUsagePct(t1, i1, t1, i1); got != 0.0 {
+		t.Fatalf("expected 0.0%% CPU usage for zero delta, got %.1f%%", got)
+	}
+	if _, _, ok := parseProcStatCPUTicks("intr 1 2 3\n"); ok {
+		t.Fatalf("expected parseProcStatCPUTicks to return ok=false on invalid input")
+	}
+
+	vitals, err := ReadSystemVitals(context.Background(), false, false)
+	if err != nil {
+		t.Fatalf("ReadSystemVitals error: %v", err)
+	}
+	if vitals.CPUUsedPct <= 0 || vitals.DiskUsedPct <= 0 || vitals.RAMUsedMiB == 0 {
+		t.Fatalf("expected positive CPU, Disk, and RAMUsedMiB vitals, got %+v", vitals)
+	}
+}

@@ -12,10 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
+const maxExecCaptureBytes = 64 * 1024 // 64 KiB RAM cap per command
+
 var (
+	validUnitNamePattern = regexp.MustCompile(`^[a-zA-Z0-9@._-]+$`)
+
 	// Catastrophic self-destruct / lockout patterns that require BOTH Root PIN AND confirm_destructive=true.
 	destructivePatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\brm\s+(-[a-z]*f[a-z]*\s+)?(-[a-z]*r[a-z]*\s+)?(/\s*$|/\*|--no-preserve-root)`),
@@ -23,27 +28,192 @@ var (
 		regexp.MustCompile(`(?i)\b(mkfs|fdisk|parted|wipefs|shred)\b`),
 		regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/`),
 		regexp.MustCompile(`(?i)\b(reboot|shutdown|poweroff|halt|init\s+0|init\s+6|systemctl\s+(reboot|poweroff|halt))\b`),
-		regexp.MustCompile(`(?i)\bsystemctl\s+(stop|disable|mask)\s+.*\b(ssh|sshd|tailscaled)\b`),
+		regexp.MustCompile(`(?i)\bsystemctl\s+(stop|disable|mask)\s+.*\b(ssh|sshd|tailscaled)(\.service)?\b`),
 		regexp.MustCompile(`(?i)\bufw\s+(disable|reset)\b`),
 		regexp.MustCompile(`(?i)\bkill\s+-9\s+1\b`),
 	}
-	// Important / sensitive operations (stopping services/containers, deleting files/DB data, altering firewall/users)
-	// that MUST be authorized by a fresh 6-digit NodePilot Root PIN verification (5-min window).
-	sensitivePINPatterns = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)\bsystemctl\s+(stop|disable|mask|kill)\b`),
-		regexp.MustCompile(`(?i)\bdocker\s+(stop|rm|rmi|kill|pause|system\s+prune|volume\s+rm|network\s+rm)\b`),
-		regexp.MustCompile(`(?i)\bdocker\s+compose\b.*\b(down|stop|rm)\b`),
-		regexp.MustCompile(`(?i)\b(rm|unlink|rmdir|shred|truncate)\b`),
-		regexp.MustCompile(`(?i)\b(kill|pkill|killall)\b`),
-		regexp.MustCompile(`(?i)\b(DROP\s+TABLE|DROP\s+DATABASE|TRUNCATE\s+TABLE|DELETE\s+FROM)\b`),
-		regexp.MustCompile(`(?i)\b(ufw|iptables|nft|passwd|userdel|deluser|chmod\s+-R|chown\s+-R)\b`),
+
+	// Secret exfiltration / forbidden target indicators blocked even with PIN in vps_exec.
+	secretCmdPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)/opt/harness-agent/secrets\b`),
+		regexp.MustCompile(`(?i)/opt/harness-agent/config/(harness\.env|9router\.env|picoclaw-config\.json)`),
+		regexp.MustCompile(`(?i)/opt/harness-agent/data/9router/db/`),
+		regexp.MustCompile(`(?i)\b(master\.key|reset_key\.txt|ipc\.key|vault\.enc|groq\.key\.enc|gemini\.key\.enc)\b`),
+		regexp.MustCompile(`(?i)(/\.ssh/|id_ed25519|id_rsa|authorized_keys|/\.config/gh/)`),
+		regexp.MustCompile(`(?i)(/etc/shadow|/etc/gshadow|/etc/sudoers|/proc/[^/\s]+/environ)`),
+		regexp.MustCompile(`(?i)/home/stephen/memostack/\.env\b`),
+		regexp.MustCompile(`(?i)(^|[;&|]\s*)(printenv|env)\s*($|[;&|])`),
 	}
+
 	protectedUnits = map[string]bool{
-		"ssh":        true,
-		"sshd":       true,
-		"tailscaled": true,
+		"ssh":              true,
+		"sshd":             true,
+		"tailscaled":       true,
+		"docker":           true,
+		"containerd":       true,
+		"dbus":             true,
+		"systemd-journald": true,
+		"systemd-resolved": true,
 	}
+
+	safeReadOnlyBinaries = map[string]bool{
+		"uptime":     true,
+		"free":       true,
+		"df":         true,
+		"ps":         true,
+		"ss":         true,
+		"ls":         true,
+		"head":       true,
+		"tail":       true,
+		"wc":         true,
+		"grep":       true,
+		"egrep":      true,
+		"rg":         true,
+		"sort":       true,
+		"uniq":       true,
+		"cut":        true,
+		"tr":         true,
+		"cat":        true,
+		"stat":       true,
+		"du":         true,
+		"date":       true,
+		"uname":      true,
+		"hostname":   true,
+		"who":        true,
+		"w":          true,
+		"id":         true,
+		"journalctl": true,
+		"lsblk":      true,
+		"lscpu":      true,
+		"ip":         true,
+		"echo":       true,
+		"find":       true,
+		"top":        true,
+		"ping":       true,
+	}
+
+	safeSystemctlSubcmds = map[string]bool{
+		"status":      true,
+		"is-active":   true,
+		"is-enabled":  true,
+		"list-units":  true,
+		"list-timers": true,
+		"show":        true,
+		"--failed":    true,
+	}
+
+	safeDockerSubcmds = map[string]bool{
+		"ps":      true,
+		"images":  true,
+		"logs":    true,
+		"inspect": true,
+		"version": true,
+		"info":    true,
+	}
+
+	safeGitSubcmds = map[string]bool{
+		"status":    true,
+		"log":       true,
+		"diff":      true,
+		"branch":    true,
+		"show":      true,
+		"rev-parse": true,
+	}
+
+	benignStderrDevNull = regexp.MustCompile(`2>\s*/dev/null`)
 )
+
+// limitedBuffer captures at most max bytes to prevent OOM on low-RAM hosts.
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if l.buf.Len() >= l.max {
+		l.truncated = true
+		return origLen, nil
+	}
+	rem := l.max - l.buf.Len()
+	if len(p) > rem {
+		_, _ = l.buf.Write(p[:rem])
+		l.truncated = true
+		return origLen, nil
+	}
+	_, _ = l.buf.Write(p)
+	return origLen, nil
+}
+
+func (l *limitedBuffer) String() string {
+	s := l.buf.String()
+	if l.truncated {
+		s += "\n... [output truncated at 64 KiB cap]"
+	}
+	return s
+}
+
+func normalizePathForPolicy(path string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(path))
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		cleaned = resolved
+	} else if parentResolved, err := filepath.EvalSymlinks(filepath.Dir(cleaned)); err == nil && parentResolved != "" {
+		cleaned = filepath.Join(parentResolved, filepath.Base(cleaned))
+	}
+	return filepath.ToSlash(strings.ToLower(cleaned))
+}
+
+// IsForbiddenSecretPath reports whether path points to credentials, vault keys, SSH keys, or OS auth files.
+func IsForbiddenSecretPath(path string) bool {
+	p := normalizePathForPolicy(path)
+	if p == "" || p == "." {
+		return false
+	}
+	forbiddenPrefixes := []string{
+		"/opt/harness-agent/secrets",
+		"/opt/harness-agent/data/9router/db",
+		"/etc/shadow",
+		"/etc/gshadow",
+		"/etc/sudoers",
+		"/root/.ssh",
+	}
+	for _, pref := range forbiddenPrefixes {
+		if p == pref || strings.HasPrefix(p, pref+"/") {
+			return true
+		}
+	}
+	if strings.Contains(p, "/.ssh/") || strings.Contains(p, "/.config/gh/") {
+		return true
+	}
+	if strings.HasPrefix(p, "/proc/") && strings.HasSuffix(p, "/environ") {
+		return true
+	}
+	if strings.HasPrefix(p, "/opt/harness-agent/config/") {
+		base := filepath.Base(p)
+		if strings.HasSuffix(base, ".env") || strings.Contains(base, "picoclaw-config.json") || strings.Contains(base, ".bak") {
+			return true
+		}
+	}
+	base := filepath.Base(p)
+	if strings.HasSuffix(base, ".env") || strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".enc") ||
+		strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".p12") ||
+		base == "reset_key.txt" || base == "id_ed25519" || base == "id_rsa" || base == "authorized_keys" {
+		return true
+	}
+	return false
+}
+
+// ReferencesSecretPath reports whether a shell command attempts to inspect secret/credential paths or dump env.
+func ReferencesSecretPath(cmd string) bool {
+	s := strings.TrimSpace(cmd)
+	for _, re := range secretCmdPatterns {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
 
 // CheckDestructive returns a human-readable warning reason if the command could brick or lock out the VPS.
 func CheckDestructive(cmd string) (bool, string) {
@@ -56,22 +226,138 @@ func CheckDestructive(cmd string) (bool, string) {
 	return false, ""
 }
 
-// RequiresRootPIN reports whether a shell command stops services/containers, deletes files/data, or alters system security.
+// IsSafeReadOnlyCommand returns true ONLY when cmd is a single-line allowlisted read-only diagnostic command
+// without subshells, heredocs, output redirections, or script interpreters.
+func IsSafeReadOnlyCommand(cmd string) bool {
+	s := strings.TrimSpace(cmd)
+	if s == "" || strings.ContainsAny(s, "\n\r`") {
+		return false
+	}
+	if strings.Contains(s, "$(") || strings.Contains(s, "<<") || strings.Contains(s, "<(") || strings.Contains(s, ">(") {
+		return false
+	}
+	// Strip benign "2>/dev/null" before rejecting any '>' redirection.
+	sanitized := benignStderrDevNull.ReplaceAllString(s, "")
+	if strings.Contains(sanitized, ">") {
+		return false
+	}
+
+	segments := splitShellSegments(sanitized)
+	if len(segments) == 0 {
+		return false
+	}
+	for _, seg := range segments {
+		fields := strings.Fields(seg)
+		if len(fields) == 0 {
+			continue
+		}
+		bin := filepath.Base(fields[0])
+		switch bin {
+		case "sudo":
+			// Only permit read-only "sudo -n docker ps|images|logs|inspect|version|info" without PIN.
+			idx := 1
+			for idx < len(fields) && strings.HasPrefix(fields[idx], "-") {
+				if fields[idx] != "-n" {
+					return false
+				}
+				idx++
+			}
+			if idx >= len(fields) || filepath.Base(fields[idx]) != "docker" {
+				return false
+			}
+			if idx+1 >= len(fields) || !safeDockerSubcmds[fields[idx+1]] {
+				return false
+			}
+		case "systemctl":
+			if len(fields) < 2 || !safeSystemctlSubcmds[fields[1]] {
+				return false
+			}
+		case "docker":
+			if len(fields) < 2 || !safeDockerSubcmds[fields[1]] {
+				return false
+			}
+		case "git":
+			subIdx := 1
+			for subIdx < len(fields) && fields[subIdx] == "-C" {
+				subIdx += 2
+			}
+			if subIdx >= len(fields) || !safeGitSubcmds[fields[subIdx]] {
+				return false
+			}
+		case "find":
+			for _, f := range fields[1:] {
+				fl := strings.ToLower(f)
+				if fl == "-exec" || fl == "-execdir" || fl == "-delete" || fl == "-ok" || fl == "-okdir" {
+					return false
+				}
+			}
+		default:
+			if !safeReadOnlyBinaries[bin] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func splitShellSegments(s string) []string {
+	var segs []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(ch)
+			continue
+		}
+		if !inSingle && !inDouble {
+			if ch == ';' || ch == '|' {
+				segs = append(segs, strings.TrimSpace(cur.String()))
+				cur.Reset()
+				if ch == '|' && i+1 < len(s) && s[i+1] == '|' {
+					i++
+				}
+				continue
+			}
+			if ch == '&' && i+1 < len(s) && s[i+1] == '&' {
+				segs = append(segs, strings.TrimSpace(cur.String()))
+				cur.Reset()
+				i++
+				continue
+			}
+		}
+		cur.WriteByte(ch)
+	}
+	if tail := strings.TrimSpace(cur.String()); tail != "" {
+		segs = append(segs, tail)
+	}
+	return segs
+}
+
+// RequiresRootPIN enforces PIN-by-default: any command outside the safe read-only allowlist requires a fresh 6-digit Root PIN.
 func RequiresRootPIN(cmd string) (bool, string) {
 	s := strings.TrimSpace(cmd)
 	if isDestr, reason := CheckDestructive(s); isDestr {
 		return true, reason
 	}
-	for _, re := range sensitivePINPatterns {
-		if re.MatchString(s) {
-			return true, fmt.Sprintf("Thao tác tắt/xóa/thay đổi hệ thống quan trọng (%s) bắt buộc xác thực mã PIN 6 số NodePilot.", re.String())
-		}
+	if IsSafeReadOnlyCommand(s) {
+		return false, ""
 	}
-	return false, ""
+	return true, "Chính sách PIN-by-default: mọi lệnh ghi, script (python/bash/curl), sudo, hoặc điều khiển dịch vụ/Docker đều bắt buộc xác thực mã PIN 6 số NodePilot."
 }
 
 func IsSensitiveFilePath(path string) bool {
-	p := filepath.ToSlash(strings.ToLower(strings.TrimSpace(path)))
+	p := normalizePathForPolicy(path)
+	if IsForbiddenSecretPath(path) {
+		return true
+	}
 	if strings.HasPrefix(p, "/etc/") || strings.HasPrefix(p, "/opt/harness-agent/") || strings.HasPrefix(p, "/root/") {
 		return true
 	}
@@ -81,11 +367,37 @@ func IsSensitiveFilePath(path string) bool {
 	return false
 }
 
+func cleanExecEnv() []string {
+	secretKeys := []string{
+		"TOKEN", "SECRET", "PASSWORD", "API_KEY", "MASTER_KEY", "RESET_KEY", "IPC_KEY", "PRIVATE_KEY",
+	}
+	raw := os.Environ()
+	out := make([]string, 0, len(raw))
+	for _, kv := range raw {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		ku := strings.ToUpper(k)
+		drop := false
+		for _, bad := range secretKeys {
+			if strings.Contains(ku, bad) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
 func checkRootPINGuard(v *vault.Vault, pin, purpose string) (map[string]any, error) {
 	if v == nil {
 		return map[string]any{
 			"blocked_requires_pin": true,
-			"reason":               "Vault bảo mật chưa khởi tạo nên từ chối thao tác tắt/xóa để an toàn.",
+			"reason":               "Vault bảo mật chưa khởi tạo nên từ chối thao tác nhạy cảm để an toàn.",
 		}, nil
 	}
 	if strings.TrimSpace(pin) != "" {
@@ -116,11 +428,18 @@ func checkRootPINGuard(v *vault.Vault, pin, purpose string) (map[string]any, err
 	return nil, nil
 }
 
-// VPSExec runs any bash command on the VPS with timeout, bounded output, Root PIN guard on stop/delete ops, and destructive guard.
+// VPSExec runs a bash command on the VPS with secret-path denial, PIN-by-default guard, destructive guard, clean env, and 64 KiB output cap.
 func VPSExec(ctx context.Context, v *vault.Vault, command, workDir string, timeoutSec int, pin string, confirmDestructive bool) (map[string]any, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return nil, errors.New("command là bắt buộc")
+	}
+	if ReferencesSecretPath(command) {
+		return map[string]any{
+			"blocked_secret_policy": true,
+			"command":               command,
+			"reason":                "Chặn truy cập tệp bí mật, khóa mã hóa hoặc biến môi trường chứa token (.env, secrets/, .ssh/, /proc/*/environ).",
+		}, nil
 	}
 	if needsPIN, reason := RequiresRootPIN(command); needsPIN {
 		if blocked, err := checkRootPINGuard(v, pin, "vps_exec: "+command); err != nil {
@@ -146,12 +465,13 @@ func VPSExec(ctx context.Context, v *vault.Vault, command, workDir string, timeo
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, "bash", "-lc", command)
+	cmd.Env = cleanExecEnv()
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = strings.TrimSpace(workDir)
 	}
-	var outBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &outBuf
+	outBuf := &limitedBuffer{max: maxExecCaptureBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
 
 	start := time.Now()
 	err := cmd.Run()
@@ -179,7 +499,40 @@ func VPSExec(ctx context.Context, v *vault.Vault, command, workDir string, timeo
 	return res, nil
 }
 
-// VPSManageUnit controls ANY systemd unit or Docker container on the VPS, enforcing Root PIN for stop/disable/pause.
+func runDirectCommand(ctx context.Context, timeout time.Duration, bin string, args ...string) (string, int, int64, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	cmd.Env = cleanExecEnv()
+	outBuf := &limitedBuffer{max: maxExecCaptureBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+
+	start := time.Now()
+	err := cmd.Run()
+	elapsed := time.Since(start).Milliseconds()
+	exitCode := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = -1
+		}
+	}
+	return outBuf.String(), exitCode, elapsed, err
+}
+
+func runDockerCommand(ctx context.Context, timeout time.Duration, args ...string) (string, int, int64, error) {
+	out, code, elapsed, err := runDirectCommand(ctx, timeout, "docker", args...)
+	if err != nil && (strings.Contains(strings.ToLower(out), "permission denied") || strings.Contains(strings.ToLower(out), "cannot connect to the docker daemon")) {
+		sudoArgs := append([]string{"-n", "/usr/bin/docker"}, args...)
+		return runDirectCommand(ctx, timeout, "sudo", sudoArgs...)
+	}
+	return out, code, elapsed, err
+}
+
+// VPSManageUnit controls a validated systemd unit or Docker container directly (no shell interpolation),
+// enforcing Root PIN for all mutating actions and normalizing .service suffixes.
 func VPSManageUnit(ctx context.Context, v *vault.Vault, kind, name, action, pin string, confirmDestructive bool) (map[string]any, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	name = strings.TrimSpace(name)
@@ -187,9 +540,11 @@ func VPSManageUnit(ctx context.Context, v *vault.Vault, kind, name, action, pin 
 	if name == "" {
 		return nil, errors.New("name là bắt buộc")
 	}
+	if !validUnitNamePattern.MatchString(name) {
+		return nil, fmt.Errorf("tên unit/container %q chứa ký tự không hợp lệ", name)
+	}
 
-	// Important stop/disable/pause operations require fresh NodePilot Root PIN verification.
-	if action == "stop" || action == "disable" || action == "pause" {
+	if action != "status" && action != "logs" && action != "inspect" {
 		if blocked, err := checkRootPINGuard(v, pin, fmt.Sprintf("vps_manage_unit %s:%s %s", kind, name, action)); err != nil {
 			return nil, err
 		} else if blocked != nil {
@@ -200,48 +555,85 @@ func VPSManageUnit(ctx context.Context, v *vault.Vault, kind, name, action, pin 
 	}
 
 	if kind == "systemd" || kind == "service" {
-		if protectedUnits[name] && (action == "stop" || action == "disable") && !confirmDestructive {
+		baseName := strings.TrimSuffix(strings.ToLower(name), ".service")
+		if protectedUnits[baseName] && (action == "stop" || action == "disable") && !confirmDestructive {
 			return map[string]any{
 				"blocked_needs_confirmation": true,
-				"reason":                     fmt.Sprintf("Dừng %s có thể làm mất hoàn toàn quyền SSH/Tailscale vào VPS.", name),
+				"reason":                     fmt.Sprintf("Dừng %s có thể làm mất hoàn toàn quyền SSH/Tailscale hoặc dịch vụ lõi VPS.", name),
 				"instruction":                "Hỏi Stephen xác nhận trên Discord rồi gọi lại với confirm_destructive=true nếu thực sự cần.",
 			}, nil
 		}
-		var cmd string
+		var out string
+		var code int
+		var elapsed int64
+		var err error
 		switch action {
 		case "status":
-			cmd = fmt.Sprintf("systemctl status %q --no-pager -l | head -n 40", name)
+			out, code, elapsed, err = runDirectCommand(ctx, 15*time.Second, "systemctl", "status", name, "--no-pager", "-l")
 		case "logs":
-			cmd = fmt.Sprintf("journalctl -u %q -n 50 --no-pager", name)
+			out, code, elapsed, err = runDirectCommand(ctx, 15*time.Second, "journalctl", "-u", name, "-n", "50", "--no-pager")
 		case "start", "stop", "restart", "reload", "enable", "disable":
-			cmd = fmt.Sprintf("sudo -n systemctl %s %q && systemctl is-active %q || true", action, name, name)
+			out, code, elapsed, err = runDirectCommand(ctx, 35*time.Second, "sudo", "-n", "/usr/bin/systemctl", action, name)
+			stateOut, _, _, _ := runDirectCommand(ctx, 5*time.Second, "systemctl", "is-active", name)
+			if s := strings.TrimSpace(stateOut); s != "" {
+				out = strings.TrimSpace(out + "\nstate: " + s)
+			}
 		default:
 			return nil, fmt.Errorf("action systemd %q không hỗ trợ (start/stop/restart/reload/status/logs/enable/disable)", action)
 		}
-		return VPSExec(ctx, v, cmd, "", 35, pin, true)
+		res := map[string]any{
+			"kind":        "systemd",
+			"target":      name,
+			"action":      action,
+			"exit_code":   code,
+			"duration_ms": elapsed,
+			"output":      boundOutput(out, 5200),
+		}
+		if err != nil && code == -1 {
+			res["error"] = err.Error()
+		}
+		return res, nil
 	}
+
 	if kind == "docker" || kind == "container" {
-		var cmd string
+		var out string
+		var code int
+		var elapsed int64
+		var err error
 		switch action {
 		case "logs":
-			cmd = fmt.Sprintf("docker logs --tail 60 %q", name)
+			out, code, elapsed, err = runDockerCommand(ctx, 20*time.Second, "logs", "--tail", "60", name)
 		case "status", "inspect":
-			cmd = fmt.Sprintf("docker ps -a --filter name=%q --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'", name)
+			out, code, elapsed, err = runDockerCommand(ctx, 15*time.Second, "ps", "-a", "--filter", "name="+name, "--format", "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}")
 		case "start", "stop", "restart", "pause", "unpause":
-			cmd = fmt.Sprintf("docker %s %q && docker ps -a --filter name=%q --format '{{.Names}}: {{.Status}}'", action, name, name)
+			out, code, elapsed, err = runDockerCommand(ctx, 45*time.Second, action, name)
 		default:
 			return nil, fmt.Errorf("action docker %q không hỗ trợ (start/stop/restart/status/logs/pause/unpause)", action)
 		}
-		return VPSExec(ctx, v, cmd, "", 45, pin, true)
+		res := map[string]any{
+			"kind":        "docker",
+			"target":      name,
+			"action":      action,
+			"exit_code":   code,
+			"duration_ms": elapsed,
+			"output":      boundOutput(out, 5200),
+		}
+		if err != nil && code == -1 {
+			res["error"] = err.Error()
+		}
+		return res, nil
 	}
 	return nil, errors.New("kind phải là systemd hoặc docker")
 }
 
-// VPSFileRead reads a slice of lines from any file on the VPS.
+// VPSFileRead reads a slice of lines from a non-secret file on the VPS.
 func VPSFileRead(path string, startLine, maxLines int) (map[string]any, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, errors.New("path là bắt buộc")
+	}
+	if IsForbiddenSecretPath(path) {
+		return nil, fmt.Errorf("từ chối đọc tệp bí mật/nhạy cảm theo chính sách Zero-Trust: %s", filepath.Base(path))
 	}
 	if startLine <= 0 {
 		startLine = 1
@@ -249,7 +641,7 @@ func VPSFileRead(path string, startLine, maxLines int) (map[string]any, error) {
 	if maxLines <= 0 || maxLines > 250 {
 		maxLines = 120
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, err
 	}
@@ -272,13 +664,17 @@ func VPSFileRead(path string, startLine, maxLines int) (map[string]any, error) {
 	}, nil
 }
 
-// VPSFileWrite writes or appends to a file on the VPS, enforcing Root PIN on sensitive config/system files.
+// VPSFileWrite writes or appends to a file on the VPS, blocking secret/auth files and enforcing Root PIN + 0600 mode on sensitive files.
 func VPSFileWrite(v *vault.Vault, path, content, mode, pin string) (map[string]any, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
+	path = filepath.Clean(strings.TrimSpace(path))
+	if path == "" || path == "." {
 		return nil, errors.New("path là bắt buộc")
 	}
-	if IsSensitiveFilePath(path) {
+	if IsForbiddenSecretPath(path) {
+		return nil, fmt.Errorf("từ chối ghi đè tệp bí mật/khóa hệ thống: %s", filepath.Base(path))
+	}
+	sensitive := IsSensitiveFilePath(path)
+	if sensitive {
 		if blocked, err := checkRootPINGuard(v, pin, "vps_file_write: "+path); err != nil {
 			return nil, err
 		} else if blocked != nil {
@@ -296,8 +692,12 @@ func VPSFileWrite(v *vault.Vault, path, content, mode, pin string) (map[string]a
 			_ = os.WriteFile(backupPath, old, 0o600)
 		}
 	}
+	filePerm := os.FileMode(0o644)
+	if sensitive {
+		filePerm = 0o600
+	}
 	if strings.EqualFold(mode, "append") {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, filePerm)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +710,7 @@ func VPSFileWrite(v *vault.Vault, path, content, mode, pin string) (map[string]a
 			return nil, cErr
 		}
 	} else {
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(content), filePerm); err != nil {
 			return nil, err
 		}
 	}
@@ -323,25 +723,56 @@ func VPSFileWrite(v *vault.Vault, path, content, mode, pin string) (map[string]a
 	}, nil
 }
 
-// VPSSystemSnapshot gathers a rich live VPS health snapshot in one shot for JARVIS diagnostics.
+// VPSSystemSnapshot gathers a rich live VPS health snapshot safely without shell interpolation.
 func VPSSystemSnapshot(ctx context.Context) (map[string]any, error) {
-	script := `
-echo "=== UPTIME & LOAD ==="
-uptime
-echo "=== MEMORY ==="
-free -h
-echo "=== DISK ==="
-df -h / /home 2>/dev/null | uniq
-echo "=== FAILED SYSTEMD ==="
-systemctl --failed --no-pager --no-legend || true
-echo "=== DOCKER ==="
-docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null || true
-echo "=== TOP RAM PROCS ==="
-ps -eo pid,comm,%cpu,%mem,rss --sort=-rss | head -n 10
-echo "=== LISTENING PORTS ==="
-ss -tlnp 2>/dev/null | head -n 20
-`
-	return VPSExec(ctx, nil, script, "", 20, "", true)
+	var sb strings.Builder
+	addSection := func(title, out string) {
+		sb.WriteString("=== " + title + " ===\n")
+		sb.WriteString(strings.TrimSpace(out))
+		sb.WriteString("\n")
+	}
+	start := time.Now()
+	vitals, _ := gitsys.ReadSystemVitals(ctx, false, false)
+	addSection("CPU", fmt.Sprintf("CPU: %.1f%% (%d cores)", vitals.CPUUsedPct, vitals.CPUCores))
+	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "uptime", "-p"); out != "" {
+		addSection("UPTIME", out)
+	}
+	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "free", "-h"); out != "" {
+		addSection("MEMORY", out)
+	}
+	if vitals.DiskTotalGiB > 0 {
+		addSection("DISK", fmt.Sprintf("Disk: %.1f GiB / %.1f GiB (%.1f%%)", vitals.DiskUsedGiB, vitals.DiskTotalGiB, vitals.DiskUsedPct))
+	} else if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "df", "-h", "/"); out != "" {
+		addSection("DISK", out)
+	}
+	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "systemctl", "--failed", "--no-pager", "--no-legend"); true {
+		if strings.TrimSpace(out) == "" {
+			out = "none"
+		}
+		addSection("FAILED SYSTEMD", out)
+	}
+	if out, _, _, _ := runDockerCommand(ctx, 6*time.Second, "ps", "-a", "--format", "table {{.Names}}\t{{.Status}}\t{{.Ports}}"); out != "" {
+		addSection("DOCKER", out)
+	}
+	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "ps", "-eo", "pid,comm,%cpu,%mem,rss", "--sort=-rss"); out != "" {
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if len(lines) > 10 {
+			lines = lines[:10]
+		}
+		addSection("TOP RAM PROCS", strings.Join(lines, "\n"))
+	}
+	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "ss", "-tln"); out != "" {
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if len(lines) > 18 {
+			lines = lines[:18]
+		}
+		addSection("LISTENING PORTS", strings.Join(lines, "\n"))
+	}
+	return map[string]any{
+		"exit_code":   0,
+		"duration_ms": time.Since(start).Milliseconds(),
+		"output":      boundOutput(sb.String(), 5200),
+	}, nil
 }
 
 func boundOutput(s string, maxChars int) string {
