@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpeco"
+	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
@@ -75,5 +76,41 @@ func TestWatcherFormattersRespectNoTablesPreference(t *testing.T) {
 	bTable := formatBootReportMessage(1, "2026-12-06 12:00:00 ICT", 42, "[OK] All good", tunnels, []string{"9router=active"}, withTable)
 	if !strings.Contains(bTable, "```text") {
 		t.Fatalf("expected ASCII table when NoTables=false, got:\n%s", bTable)
+	}
+}
+
+func TestHealthWatcherFormatsCPUAndDiskWithoutLoadOrSlash(t *testing.T) {
+	v := gitsys.SystemVitals{
+		Hostname:     "homeserver310306",
+		CPUUsedPct:   24.5,
+		RAMTotalMiB:  3594,
+		RAMUsedMiB:   1284,
+		RAMAvailMiB:  2310,
+		RAMUsedPct:   35.7,
+		DiskUsedGiB:  255.0,
+		DiskTotalGiB: 291.0,
+		DiskUsedPct:  87.6,
+	}
+
+	issues := evaluateHealthIssues(v)
+	if len(issues) != 1 || !strings.Contains(issues[0], "Disk cao: `87.6%`") {
+		t.Fatalf("expected clean Disk alert issue, got %+v", issues)
+	}
+	if strings.Contains(issues[0], "Ổ đĩa") || strings.Contains(issues[0], "'/'") || strings.Contains(issues[0], "`/`") {
+		t.Fatalf("health issue must not mention '/': %s", issues[0])
+	}
+
+	alertMsg := formatHealthAlertMessage(v, issues)
+	recMsg := formatHealthRecoveryMessage(v)
+	for _, msg := range []string{alertMsg, recMsg} {
+		if !strings.Contains(msg, "CPU: `24.5%`") {
+			t.Fatalf("expected CPU percentage in message, got:\n%s", msg)
+		}
+		if !strings.Contains(msg, "Disk: `255.0 / 291.0 GiB (87.6%)`") {
+			t.Fatalf("expected clean Disk readout in message, got:\n%s", msg)
+		}
+		if strings.Contains(msg, "Load:") || strings.Contains(msg, "Disk `/`") || strings.Contains(msg, "'/'") {
+			t.Fatalf("message must not contain Load or Disk '/':\n%s", msg)
+		}
 	}
 }

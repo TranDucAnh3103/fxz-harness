@@ -616,6 +616,8 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			})
 		},
 	})
+
+	RegisterSQLiteReadOnlyTool(srv, nil)
 }
 
 // NewServer constructs a configured SQLite State MCP stdio server without filesystem memory sync.

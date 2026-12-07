@@ -16,7 +16,7 @@ import (
 const (
 	autoLearnedStartMarker = "<!-- AUTO_LEARNED_START -->"
 	autoLearnedEndMarker   = "<!-- AUTO_LEARNED_END -->"
-	maxLongTermBytes       = 3200
+	maxLongTermBytes       = 6400
 	maxDailyBytes          = 1800
 )
 

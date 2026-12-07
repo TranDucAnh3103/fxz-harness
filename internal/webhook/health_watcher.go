@@ -58,8 +58,7 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 				if wasDegraded {
 					wasDegraded = false
 					lastAlertSig = ""
-					msg := fmt.Sprintf("**[FXZ harness] Hệ thống đã phục hồi ổn định (`%s`)**\n- RAM trống: `%d / %d MiB` | Disk `/`: `%.1f%%` | Load: `%s`",
-						vitals.Hostname, vitals.RAMAvailMiB, vitals.RAMTotalMiB, vitals.DiskRootUsedPct, vitals.LoadAvg)
+					msg := formatHealthRecoveryMessage(vitals)
 					if sendErr := s.notifier.SendToChannel(checkCtx, alertChannelID, msg); sendErr != nil {
 						s.logger.Warn("health recovery alert failed", "error", sendErr)
 					}
@@ -72,14 +71,8 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 				wasDegraded = true
 				lastAlertSig = sig
 				lastAlertAt = time.Now()
-				var sb strings.Builder
-				sb.WriteString(fmt.Sprintf("**[FXZ harness] Cảnh báo sức khỏe Homeserver (`%s`)**\n", vitals.Hostname))
-				for _, iss := range issues {
-					sb.WriteString("- " + iss + "\n")
-				}
-				sb.WriteString(fmt.Sprintf("- RAM trống: `%d / %d MiB` | Disk `/`: `%.1f%%` | Load: `%s`",
-					vitals.RAMAvailMiB, vitals.RAMTotalMiB, vitals.DiskRootUsedPct, vitals.LoadAvg))
-				if sendErr := s.notifier.SendToChannel(checkCtx, alertChannelID, sb.String()); sendErr != nil {
+				msg := formatHealthAlertMessage(vitals, issues)
+				if sendErr := s.notifier.SendToChannel(checkCtx, alertChannelID, msg); sendErr != nil {
 					s.logger.Warn("health alert send failed", "error", sendErr)
 				}
 			}
@@ -101,13 +94,45 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 	}()
 }
 
+func formatHealthVitalsLine(v gitsys.SystemVitals) string {
+	ramUsed := v.RAMUsedMiB
+	if ramUsed == 0 && v.RAMTotalMiB >= v.RAMAvailMiB {
+		ramUsed = v.RAMTotalMiB - v.RAMAvailMiB
+	}
+	ramPct := v.RAMUsedPct
+	if ramPct == 0 && v.RAMTotalMiB > 0 {
+		ramPct = float64(ramUsed) * 100.0 / float64(v.RAMTotalMiB)
+	}
+	diskPart := fmt.Sprintf("`%.1f%%`", v.DiskUsedPct)
+	if v.DiskTotalGiB > 0 {
+		diskPart = fmt.Sprintf("`%.1f / %.1f GiB (%.1f%%)`", v.DiskUsedGiB, v.DiskTotalGiB, v.DiskUsedPct)
+	}
+	return fmt.Sprintf("- CPU: `%.1f%%` | RAM đang dùng: `%d / %d MiB (%.1f%%)` | Disk: %s",
+		v.CPUUsedPct, ramUsed, v.RAMTotalMiB, ramPct, diskPart)
+}
+
+func formatHealthRecoveryMessage(v gitsys.SystemVitals) string {
+	return fmt.Sprintf("**[FXZ harness] Hệ thống đã phục hồi ổn định (`%s`)**\n%s",
+		v.Hostname, formatHealthVitalsLine(v))
+}
+
+func formatHealthAlertMessage(v gitsys.SystemVitals, issues []string) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("**[FXZ harness] Cảnh báo sức khỏe Homeserver (`%s`)**\n", v.Hostname))
+	for _, iss := range issues {
+		sb.WriteString("- " + iss + "\n")
+	}
+	sb.WriteString(formatHealthVitalsLine(v))
+	return sb.String()
+}
+
 func evaluateHealthIssues(v gitsys.SystemVitals) []string {
 	var issues []string
 	if v.RAMTotalMiB > 0 && v.RAMAvailMiB < healthRAMWarnMiB {
 		issues = append(issues, fmt.Sprintf("RAM trống thấp: `%d MiB` (< `%d MiB`)", v.RAMAvailMiB, healthRAMWarnMiB))
 	}
-	if v.DiskRootUsedPct > healthDiskWarnPct {
-		issues = append(issues, fmt.Sprintf("Ổ đĩa `/` cao: `%.1f%%` (> `%.0f%%`)", v.DiskRootUsedPct, healthDiskWarnPct))
+	if v.DiskUsedPct > healthDiskWarnPct {
+		issues = append(issues, fmt.Sprintf("Disk cao: `%.1f%%` (> `%.0f%%`)", v.DiskUsedPct, healthDiskWarnPct))
 	}
 	if len(v.SystemdServices) > 0 {
 		units := make([]string, 0, len(v.SystemdServices))

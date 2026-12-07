@@ -158,7 +158,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "vps_system_snapshot",
-		Description: "Full VPS snapshot: load, RAM, Disk, failed systemd, Docker, top RAM, ports.",
+		Description: "Full VPS snapshot: CPU %, uptime, RAM, Disk, failed systemd, Docker, top RAM, ports.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			res, err := VPSSystemSnapshot(ctx)

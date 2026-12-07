@@ -123,6 +123,7 @@ func main() {
 	case "security":
 		mcpsec.RegisterTools(srv, st, v, logger)
 	case "extended":
+		gitsys.RegisterLocalGitTools(srv, gitsys.ParseGitLocalDirs(os.Getenv("FXZ_GIT_LOCAL_DIRS")))
 		registerState()
 		mcpeco.RegisterTools(srv, st, v, logger)
 		mcpjarvis.RegisterTools(srv, st, v, logger)
@@ -131,6 +132,7 @@ func main() {
 		registerLark()
 	case "all":
 		registerGitSys()
+		gitsys.RegisterLocalGitTools(srv, gitsys.ParseGitLocalDirs(os.Getenv("FXZ_GIT_LOCAL_DIRS")))
 		registerState()
 		mcpeco.RegisterTools(srv, st, v, logger)
 		mcpjarvis.RegisterTools(srv, st, v, logger)
@@ -150,6 +152,10 @@ func main() {
 	srv.SetReadCacheTTL("np_overview", 10*time.Second)
 	srv.SetReadCacheTTL("sys_get_vitals", 5*time.Second)
 	srv.SetReadCacheTTL("vps_system_snapshot", 5*time.Second)
+	srv.SetReadCacheTTL("git_local_status", 5*time.Second)
+	srv.SetReadCacheTTL("git_local_log", 15*time.Second)
+	srv.SetReadCacheTTL("git_local_diff", 5*time.Second)
+	srv.SetReadCacheTTL("sqlite_query_readonly", 5*time.Second)
 
 	if err := srv.ServeStdio(ctx); err != nil && ctx.Err() == nil {
 		logger.Error("fxz-mcp exited with error", "mode", m, "error", err)

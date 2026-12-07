@@ -127,13 +127,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	})
 
 	srv.Register(mcpproto.Tool{
-		Name:        "memo_create_note",
-		Description: "Create MemoStack note.",
+		Name:        "memo_update_note",
+		Description: "Update an existing MemoStack note by note_id (PUT /api/notes/:id). ALWAYS use this when editing/updating an existing note instead of memo_create_note.",
 		InputSchema: map[string]any{
 			"type":     "object",
-			"required": []string{"title", "content"},
+			"required": []string{"note_id"},
 			"properties": map[string]any{
 				"account": map[string]any{"type": "string"},
+				"note_id": map[string]any{"type": "string"},
 				"title":   map[string]any{"type": "string"},
 				"content": map[string]any{"type": "string"},
 				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -142,12 +143,77 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
 				Account string   `json:"account"`
+				NoteID  string   `json:"note_id"`
 				Title   string   `json:"title"`
 				Content string   `json:"content"`
 				Tags    []string `json:"tags"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			note, alias, err := memo.UpdateNote(ctx, in.Account, in.NoteID, in.Title, in.Content, in.Tags)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "updated": true, "note": note})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_create_note",
+		Description: "Create a NEW MemoStack note. Automatically checks for related existing notes unless force_create=true; if related notes exist, returns status='needs_confirmation' instead of creating a duplicate. NEVER use this when asked to edit an existing note (use memo_update_note).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"title", "content"},
+			"properties": map[string]any{
+				"account":      map[string]any{"type": "string"},
+				"title":        map[string]any{"type": "string"},
+				"content":      map[string]any{"type": "string"},
+				"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"force_create": map[string]any{"type": "boolean", "description": "Set true only after user explicitly chooses creating a new note over editing existing related notes."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account     string   `json:"account"`
+				Title       string   `json:"title"`
+				Content     string   `json:"content"`
+				Tags        []string `json:"tags"`
+				ForceCreate bool     `json:"force_create"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if !in.ForceCreate {
+				if related, alias, relErr := memo.FindRelatedNotes(ctx, in.Account, in.Title, in.Content, 3); relErr == nil && len(related) > 0 {
+					relatedItems := make([]map[string]any, 0, len(related))
+					for _, r := range related {
+						preview := r.Content
+						if pr := []rune(strings.TrimSpace(preview)); len(pr) > 120 {
+							preview = string(pr[:120]) + "..."
+						}
+						relatedItems = append(relatedItems, map[string]any{
+							"id":         r.ID,
+							"title":      r.Title,
+							"updated_at": r.UpdatedAt,
+							"preview":    preview,
+						})
+					}
+					return marshalJSON(map[string]any{
+						"status":        "needs_confirmation",
+						"created":       false,
+						"reason":        "related_note_exists",
+						"account":       alias,
+						"related_notes": relatedItems,
+						"proposed": map[string]any{
+							"account": alias,
+							"title":   in.Title,
+							"content": in.Content,
+							"tags":    in.Tags,
+						},
+						"message": "Đã tìm thấy ghi chú liên quan trong MemoStack. Cần người dùng chọn Sửa ghi chú cũ hay Tạo mới.",
+					})
+				}
 			}
 			note, alias, err := memo.CreateNote(ctx, in.Account, in.Title, in.Content, in.Tags)
 			if err != nil {

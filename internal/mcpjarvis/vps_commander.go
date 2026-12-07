@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tranducanh3103/harness-agent/internal/mcpservers/gitsys"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
@@ -731,13 +732,17 @@ func VPSSystemSnapshot(ctx context.Context) (map[string]any, error) {
 		sb.WriteString("\n")
 	}
 	start := time.Now()
-	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "uptime"); out != "" {
-		addSection("UPTIME & LOAD", out)
+	vitals, _ := gitsys.ReadSystemVitals(ctx, false, false)
+	addSection("CPU", fmt.Sprintf("CPU: %.1f%% (%d cores)", vitals.CPUUsedPct, vitals.CPUCores))
+	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "uptime", "-p"); out != "" {
+		addSection("UPTIME", out)
 	}
 	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "free", "-h"); out != "" {
 		addSection("MEMORY", out)
 	}
-	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "df", "-h", "/"); out != "" {
+	if vitals.DiskTotalGiB > 0 {
+		addSection("DISK", fmt.Sprintf("Disk: %.1f GiB / %.1f GiB (%.1f%%)", vitals.DiskUsedGiB, vitals.DiskTotalGiB, vitals.DiskUsedPct))
+	} else if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "df", "-h", "/"); out != "" {
 		addSection("DISK", out)
 	}
 	if out, _, _, _ := runDirectCommand(ctx, 5*time.Second, "systemctl", "--failed", "--no-pager", "--no-legend"); true {
