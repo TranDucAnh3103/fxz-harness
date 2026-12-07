@@ -74,6 +74,15 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
 
+// CheckpointWAL truncates the SQLite WAL file back into the main database to prevent unbounded WAL growth.
+func (s *Store) CheckpointWAL(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
+	return err
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	steps := []struct {
 		version int

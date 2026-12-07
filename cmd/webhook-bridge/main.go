@@ -105,11 +105,18 @@ func main() {
 
 	whSrv.StartBootReporter(workerCtx, os.Getenv("DISCORD_BOOT_CHANNEL_ID"))
 
+	healthPollSec := parseIntervalSec("HEALTH_POLL_INTERVAL_SEC", 120, 30)
+	healthCh := envOr("DISCORD_HEALTH_CHANNEL_ID", envOr("DISCORD_ANNOUNCE_CHANNEL_ID", os.Getenv("DISCORD_NOTIFY_CHANNEL_ID")))
+	whSrv.StartHealthWatcher(workerCtx, time.Duration(healthPollSec)*time.Second, healthCh)
+
+	artifactsDir := envOr("FXZ_ARTIFACTS_DIR", "/opt/harness-agent/data/picoclaw-workspace/.artifacts/mcp")
+	whSrv.StartMaintenanceLoop(workerCtx, 30*time.Minute, artifactsDir)
+
 	httpSrv := &http.Server{
 		Addr:              *listenAddr,
 		Handler:           whSrv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      45 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
 

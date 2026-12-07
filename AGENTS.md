@@ -27,7 +27,7 @@ Build **Personal AI Agent & Notification Hub (`harness-agent`)** running 24/7 on
 * **Custom Go Monorepo (`fxz-harness` -> 6 static binaries):**
   1. `cmd/webhook-bridge` -> `webhook-bridge` (HTTP receiver on `127.0.0.1:8090`, Tailscale Link Portal on `:8091`, GitHub/GitLab PR **notification-only watcher** with ZERO LLM review calls, YouTube playlist watcher, 9Router quota watcher, BootReporter, Vault API, `/healthz`, `/metrics`).
   2. `cmd/mcp-jira` -> `mcp-jira` (stdio MCP server with Jira pre-filtering).
-  3. `cmd/mcp-lark` -> `mcp-lark` (stdio MCP server for Lark Calendar/Tasks/Wiki->Bitable resolver with token cache & pre-filtering).
+  3. `cmd/mcp-lark` -> `mcp-lark` (stdio MCP server for Lark Tasks/Wiki->Bitable resolver with token cache & pre-filtering; personal calendar events use Google Calendar).
   4. `cmd/mcp-git-sys` -> `mcp-git-sys` (stdio MCP server for Git PR metadata/diff filtering, Open-Meteo weather, & server vitals/tunnel logs).
   5. `cmd/mcp-state` -> `mcp-state` (stdio MCP server for Pure-Go SQLite persistent notes, adaptive learning `MEMORY.md` sync, & PR watchlist).
   6. `cmd/mcp-ecosystem` -> `mcp-ecosystem` (stdio MCP server for AES-256-GCM encrypted vault + 6-digit Root PIN, NodePilot VPS recovery, WaveLink, YouTube OAuth 2.0, MemoStack & Tailscale link portal, 9Router quota).
@@ -85,6 +85,10 @@ go build -trimpath -ldflags="-s -w" -o dist/linux-amd64/webhook-bridge ./cmd/web
 * **Protected Branch:** `main` is protected both locally (`.husky/pre-commit`, `.husky/pre-push`) and on GitHub (PR required + `verify` & `pr-policy` CI checks). Never commit or push directly to `main`.
 * **Allowed Branch Names:** `feat/*`, `fix/*`, `chore/*`, `docs/*`, `refactor/*`, `perf/*`, `test/*`, `ci/*`, `build/*`, `hotfix/*`, `release/vX.Y.Z` (lowercase alphanumeric, `.`, `_`, `-`).
 * **Conventional Commits (Commitlint):** `<type>(<optional-scope>): <lowercase description>` (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`), max 100 chars.
+* **Mandatory Release Workflow (Every Harness Upgrade):**
+  1. Write a new release `.md` file in `save-vps-doing/` and sync it to `/opt/harness-agent/data/picoclaw-workspace/releases/vX.Y.Z.md` and `/opt/harness-agent/data/picoclaw-workspace/RELEASE_NOTES.md` so PicoClaw can accurately read and report the latest version without hallucinating.
+  2. Post a detailed Vietnamese release update (using `>` blockquotes and bullet lines; no tables or codeblocks) to Discord `#🔔・thong-bao` (`1578771663070429354`).
+  3. Update `/opt/harness-agent/VERSION`, tag `vX.Y.Z`, and explicitly ask the user before pushing to Git.
 
 ## 7. Available Project Skills
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestTokenCachingAndScheduleFiltering(t *testing.T) {
+func TestTokenCachingAndTasks(t *testing.T) {
 	var authCalls atomic.Int32
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -16,36 +16,11 @@ func TestTokenCachingAndScheduleFiltering(t *testing.T) {
 		case "/open-apis/auth/v3/tenant_access_token/internal":
 			authCalls.Add(1)
 			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","tenant_access_token":"tok_abc","expire":7200}`))
-		case "/open-apis/calendar/v4/calendars/primary/events":
+		case "/open-apis/task/v2/tasks":
 			if r.Header.Get("Authorization") != "Bearer tok_abc" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{
-				"code": 0,
-				"msg": "success",
-				"data": {
-					"items": [
-						{
-							"event_id": "ev1",
-							"summary": "Daily Standup",
-							"status": "confirmed",
-							"start_time": {"timestamp": "1764815400"},
-							"end_time": {"timestamp": "1764817200"},
-							"location": {"name": "Online"},
-							"vchat": {"meeting_url": "https://vc.larksuite.com/j/123"}
-						},
-						{
-							"event_id": "ev2",
-							"summary": "Cancelled Sync",
-							"status": "cancelled",
-							"start_time": {"timestamp": "1764815400"},
-							"end_time": {"timestamp": "1764817200"}
-						}
-					]
-				}
-			}`))
-		case "/open-apis/task/v2/tasks":
 			_, _ = w.Write([]byte(`{
 				"code": 0,
 				"msg": "success",
@@ -65,15 +40,7 @@ func TestTokenCachingAndScheduleFiltering(t *testing.T) {
 	defer ts.Close()
 
 	tm := NewTokenManager(ts.URL, "cli_123", "sec_456", ts.Client())
-	client := NewClient(ts.URL, "primary", tm, ts.Client())
-
-	events, err := client.GetSchedule(context.Background(), "2026-12-04", "2026-12-04")
-	if err != nil {
-		t.Fatalf("GetSchedule error: %v", err)
-	}
-	if len(events) != 1 || events[0].EventID != "ev1" || events[0].MeetingURL == "" {
-		t.Fatalf("unexpected filtered events: %+v", events)
-	}
+	client := NewClient(ts.URL, tm, ts.Client())
 
 	tasks, err := client.ListTasks(context.Background(), false, 10)
 	if err != nil {
@@ -81,6 +48,10 @@ func TestTokenCachingAndScheduleFiltering(t *testing.T) {
 	}
 	if len(tasks) != 1 || tasks[0].TaskID != "t1" || tasks[0].IsCompleted {
 		t.Fatalf("unexpected tasks: %+v", tasks)
+	}
+
+	if _, err := client.ListTasks(context.Background(), false, 10); err != nil {
+		t.Fatalf("second ListTasks error: %v", err)
 	}
 
 	if got := authCalls.Load(); got != 1 {
@@ -117,7 +88,7 @@ func TestBitableWikiResolutionAndStudySchedule(t *testing.T) {
 	defer ts.Close()
 
 	tm := NewTokenManager(ts.URL, "cli_123", "sec_456", ts.Client())
-	client := NewClient(ts.URL, "primary", tm, ts.Client())
+	client := NewClient(ts.URL, tm, ts.Client())
 	client.ConfigureBitable("WIKI_TOK", "tbld4Hu9QvsgH5J8")
 
 	tables, err := client.ListBitableTables(context.Background(), "")

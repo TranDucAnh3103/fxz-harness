@@ -549,14 +549,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	// --- 9Router Quota & Provider Onboarding (5 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "router_get_quota",
-		Description: "Check 9Router provider quota & tier.",
+		Description: "Check 9Router provider quota & tier (compact inline summary).",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			items, err := nr.FetchAllQuotas(ctx)
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"count": len(items), "quotas": items, "dashboard_url": NineRouterTailscaleURL})
+			return marshalJSON(CompactQuotaSummary(items, NineRouterTailscaleURL))
 		},
 	})
 
@@ -648,22 +648,53 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "router_manage_connection",
-		Description: "Test, enable, disable, or delete 9Router-Go connection by ID.",
+		Description: "Test, enable, disable, or delete 9Router-Go connection by ID (PIN required for disable/delete).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"connection_id", "action"},
 			"properties": map[string]any{
 				"connection_id": map[string]any{"type": "string"},
 				"action":        map[string]any{"type": "string", "enum": []string{"test", "enable", "disable", "delete"}},
+				"pin":           map[string]any{"type": "string", "description": "6-digit Root PIN (required for disable/delete unless session unlocked)"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
 				ConnectionID string `json:"connection_id"`
 				Action       string `json:"action"`
+				PIN          string `json:"pin"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			act := strings.ToLower(strings.TrimSpace(in.Action))
+			if act == "delete" || act == "disable" {
+				pinOK := false
+				pinReason := "yêu cầu xác thực Root PIN 6 số còn hạn 5 phút trước khi tắt/xóa kết nối 9Router"
+				if v != nil {
+					if strings.TrimSpace(in.PIN) != "" {
+						if _, err := v.VerifyFreshSensitivePIN("owner", in.PIN, "router_manage_connection "+act+":"+in.ConnectionID); err != nil {
+							pinReason = err.Error()
+						} else {
+							pinOK = true
+						}
+					} else if _, ok, err := v.HasFreshSensitiveApproval("owner"); err != nil {
+						pinReason = err.Error()
+					} else {
+						pinOK = ok
+					}
+				} else {
+					pinReason = "vault chưa khởi tạo"
+				}
+				if !pinOK {
+					return marshalJSON(map[string]any{
+						"blocked_requires_pin": true,
+						"action":               act,
+						"connection_id":        in.ConnectionID,
+						"reason":               pinReason,
+						"instruction":          "Xác thực Root PIN 6 số qua `/sec-verify-pin` (hoặc truyền pin trong voice) trước khi tắt/xóa kết nối 9Router.",
+					})
+				}
 			}
 			out, err := nr.ManageConnection(ctx, in.ConnectionID, in.Action)
 			if err != nil {

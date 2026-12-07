@@ -64,13 +64,17 @@ func ReadSystemVitals(ctx context.Context, includeServices, includeDocker bool) 
 
 	if includeServices {
 		v.SystemdServices = make(map[string]string, len(defaultWatchedServices))
-		for _, unit := range defaultWatchedServices {
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			out, err := exec.CommandContext(cctx, "systemctl", "is-active", unit).Output()
-			cancel()
-			state := strings.TrimSpace(string(out))
-			if state == "" && err != nil {
-				state = "inactive"
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		args := append([]string{"is-active"}, defaultWatchedServices...)
+		out, _ := exec.CommandContext(cctx, "systemctl", args...).Output()
+		cancel()
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		for i, unit := range defaultWatchedServices {
+			state := "inactive"
+			if i < len(lines) {
+				if s := strings.TrimSpace(lines[i]); s != "" {
+					state = s
+				}
 			}
 			v.SystemdServices[unit] = state
 		}
@@ -80,6 +84,11 @@ func ReadSystemVitals(ctx context.Context, includeServices, includeDocker bool) 
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		out, err := exec.CommandContext(cctx, "docker", "ps", "--format", "{{.Names}}={{.Status}}").Output()
 		cancel()
+		if err != nil {
+			cctx2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
+			out, err = exec.CommandContext(cctx2, "sudo", "-n", "/usr/bin/docker", "ps", "--format", "{{.Names}}={{.Status}}").Output()
+			cancel2()
+		}
 		if err == nil {
 			v.DockerContainers = make(map[string]string)
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {

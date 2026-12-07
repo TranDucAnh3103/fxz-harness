@@ -401,26 +401,26 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 				}
 			}
 			if in.Days <= 0 || in.Days > 60 {
-				in.Days = 3
+				in.Days = 2
 			}
-			if in.Limit <= 0 || in.Limit > 100 {
-				in.Limit = 25
+			if in.Limit <= 0 || in.Limit > 50 {
+				in.Limit = 20
 			}
 			memories, err := st.ListLearnedMemories(ctx, in.Category, in.Limit)
 			if err != nil {
 				return "", err
 			}
 			since := time.Now().In(loc).AddDate(0, 0, -(in.Days - 1)).Format("2006-01-02")
-			observations, err := st.ListDailyObservations(ctx, since, 30)
+			observations, err := st.ListDailyObservations(ctx, since, 15)
 			if err != nil {
 				return "", err
 			}
 			return marshalJSON(map[string]any{
 				"learned_count":      len(memories),
-				"learned_memories":   memories,
+				"learned_memories":   compactMemories(memories),
 				"since_date":         since,
 				"observations_count": len(observations),
-				"daily_observations": observations,
+				"daily_observations": compactObservations(observations),
 			})
 		},
 	})
@@ -487,11 +487,11 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			pruned, _ := st.PruneOldObservations(ctx, cutoff)
 
 			since := nowICT.AddDate(0, 0, -(in.Days - 1)).Format("2006-01-02")
-			observations, err := st.ListDailyObservations(ctx, since, 50)
+			observations, err := st.ListDailyObservations(ctx, since, 20)
 			if err != nil {
 				return "", err
 			}
-			memories, err := st.ListLearnedMemories(ctx, "", 40)
+			memories, err := st.ListLearnedMemories(ctx, "", 25)
 			if err != nil {
 				return "", err
 			}
@@ -499,12 +499,15 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			if err != nil {
 				return "", err
 			}
+			if len(notes) > 10 {
+				notes = notes[:10]
+			}
 			return marshalJSON(map[string]any{
 				"date_ict":            nowICT.Format("2006-01-02"),
 				"pruned_observations": pruned,
-				"daily_observations":  observations,
+				"daily_observations":  compactObservations(observations),
 				"user_notes":          notes,
-				"learned_memories":    memories,
+				"learned_memories":    compactMemories(memories),
 			})
 		},
 	})
@@ -625,6 +628,40 @@ func NewServerWithSyncer(st *store.Store, syncer *MemorySyncer, logger *slog.Log
 	srv := mcpproto.NewServer("mcp-state", version.Version, logger)
 	RegisterToolsWithSyncer(srv, st, syncer)
 	return srv
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+func compactMemories(in []store.LearnedMemory) []map[string]any {
+	out := make([]map[string]any, 0, len(in))
+	for _, m := range in {
+		out = append(out, map[string]any{
+			"id":   m.ID,
+			"cat":  m.Category,
+			"key":  m.MemKey,
+			"fact": truncateRunes(m.Fact, 160),
+			"conf": m.Confidence,
+		})
+	}
+	return out
+}
+
+func compactObservations(in []store.DailyObservation) []map[string]any {
+	out := make([]map[string]any, 0, len(in))
+	for _, o := range in {
+		out = append(out, map[string]any{
+			"date": o.ObsDate,
+			"cat":  o.Category,
+			"sum":  truncateRunes(o.Summary, 140),
+		})
+	}
+	return out
 }
 
 func marshalJSON(v any) (string, error) {

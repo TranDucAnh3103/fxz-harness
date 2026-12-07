@@ -292,12 +292,17 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				To        string `json:"to"`
 				Subject   string `json:"subject"`
 				Body      string `json:"body"`
-				DraftOnly bool   `json:"draft_only"`
+				DraftOnly *bool  `json:"draft_only"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
 			}
-			res, err := gw.GmailSend(ctx, in.To, in.Subject, in.Body, in.DraftOnly)
+			// Safe default: always create a draft unless caller explicitly passes draft_only=false.
+			draftOnly := true
+			if in.DraftOnly != nil {
+				draftOnly = *in.DraftOnly
+			}
+			res, err := gw.GmailSend(ctx, in.To, in.Subject, in.Body, draftOnly)
 			if err != nil {
 				return "", err
 			}

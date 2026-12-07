@@ -26,7 +26,6 @@ func main() {
 	baseURL := os.Getenv("LARK_BASE_URL")
 	appID := os.Getenv("LARK_APP_ID")
 	appSecret := os.Getenv("LARK_APP_SECRET")
-	calendarID := os.Getenv("LARK_CALENDAR_ID")
 	if appID == "" || appSecret == "" {
 		logger.Warn("lark credentials missing; tool calls will fail until LARK_APP_ID and LARK_APP_SECRET are set")
 	}
@@ -35,7 +34,7 @@ func main() {
 	defer stop()
 
 	tokens := lark.NewTokenManager(baseURL, appID, appSecret, nil)
-	client := lark.NewClient(baseURL, calendarID, tokens, nil)
+	client := lark.NewClient(baseURL, tokens, nil)
 	client.ConfigureBitable(os.Getenv("LARK_WIKI_TOKEN"), os.Getenv("LARK_BITABLE_TABLE_ID"))
 	srv := lark.NewServer(client, logger)
 	if err := srv.ServeStdio(ctx); err != nil {

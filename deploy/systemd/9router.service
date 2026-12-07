@@ -1,20 +1,22 @@
 [Unit]
 Description=9Router-Go AI Gateway (luqman-v1/9router-go noavx)
 After=network-online.target tailscaled.service
-Wants=network-online.target
+Wants=network-online.target tailscaled.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=stephen
-Group=stephen
+User=harness
+Group=harness
 WorkingDirectory=/opt/harness-agent/data/9router
 
 EnvironmentFile=/opt/harness-agent/config/9router.env
 Environment="TZ=Asia/Ho_Chi_Minh"
-Environment="HOST=127.0.0.1"
+Environment="HOST=100.123.94.61"
 Environment="PORT=20128"
 Environment="DATA_DIR=/opt/harness-agent/data/9router"
-Environment="GOMEMLIMIT=60MiB"
+Environment="GOMEMLIMIT=75MiB"
 Environment="GOGC=50"
 
 ExecStart=/opt/harness-agent/current/bin/9router-go serve
@@ -23,15 +25,15 @@ Restart=always
 RestartSec=5s
 TimeoutStopSec=15s
 
-MemoryHigh=70M
-MemoryMax=110M
+MemoryHigh=95M
+MemoryMax=135M
 CPUQuota=80%
 TasksMax=64
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/opt/harness-agent/data
+ReadWritePaths=/opt/harness-agent/data/9router
 
 StandardOutput=journal
 StandardError=journal

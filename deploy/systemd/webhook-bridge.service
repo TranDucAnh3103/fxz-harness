@@ -1,20 +1,27 @@
 [Unit]
-Description=Harness Webhook Bridge (GitHub/GitLab PR -> 9Router -> Discord)
+Description=Harness Webhook Bridge (GitHub/GitLab PR + Encrypted IPC + OAuth Portal + Health Watcher)
 After=network-online.target tailscaled.service 9router.service
 Wants=network-online.target tailscaled.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
-User=stephen
-Group=stephen
+User=harness
+Group=harness
 WorkingDirectory=/opt/harness-agent/data
 
 EnvironmentFile=/opt/harness-agent/config/harness.env
 Environment="TZ=Asia/Ho_Chi_Minh"
-Environment="GOMEMLIMIT=20MiB"
+Environment="GOMEMLIMIT=28MiB"
 Environment="GOGC=50"
 Environment="SQLITE_PATH=/opt/harness-agent/data/webhook-bridge.db"
 Environment="WEBHOOK_LISTEN_ADDR=127.0.0.1:8090"
+Environment="FXZ_IPC_KEY_FILE=/opt/harness-agent/secrets/ipc.key"
+Environment="FXZ_IPC_REQUIRE_ENC=true"
+Environment="GROQ_API_KEY_ENC_FILE=/opt/harness-agent/secrets/groq.key.enc"
+Environment="HEALTH_POLL_INTERVAL_SEC=120"
+Environment="FXZ_ARTIFACTS_DIR=/opt/harness-agent/data/picoclaw-workspace/.artifacts/mcp"
 
 ExecStart=/opt/harness-agent/current/bin/webhook-bridge
 
@@ -22,8 +29,8 @@ Restart=always
 RestartSec=5s
 TimeoutStopSec=15s
 
-MemoryHigh=40M
-MemoryMax=65M
+MemoryHigh=50M
+MemoryMax=75M
 CPUQuota=50%
 TasksMax=32
 
