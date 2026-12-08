@@ -71,6 +71,24 @@ func TestReadTunnelURLsLargeFileTail(t *testing.T) {
 	}
 }
 
+func TestReadTunnelURLsStaticNamedDomains(t *testing.T) {
+	rep := ReadTunnelURLs(DefaultTunnelPaths())
+	if len(rep.Errors) != 0 {
+		t.Fatalf("expected no errors for static Named Tunnel URLs, got %+v", rep.Errors)
+	}
+	want := map[string]string{
+		"wavelink":  "https://api-wavelink.stephen.id.vn",
+		"memostack": "https://api-memostack.stephen.id.vn",
+		"nodepilot": "https://nodepilot.stephen.id.vn",
+		"9router":   "https://9router.stephen.id.vn",
+	}
+	for k, w := range want {
+		if rep.Tunnels[k] != w {
+			t.Fatalf("tunnel %s = %q, want %q", k, rep.Tunnels[k], w)
+		}
+	}
+}
+
 func TestGitClientRejectsTraversalRepo(t *testing.T) {
 	c := NewGitClient("", "", nil)
 	badRepos := []string{"", "../other/repo", "owner/repo/extra", "owner/repo?foo=bar", "owner/repo#frag"}

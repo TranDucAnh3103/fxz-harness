@@ -109,7 +109,7 @@ func RegisterTools(srv *mcpproto.Server, gitClient *GitClient, tunnelPaths map[s
 
 	srv.Register(mcpproto.Tool{
 		Name:        "sys_get_tunnel_urls",
-		Description: "Read Cloudflare Quick Tunnel URLs on homeserver310306.",
+		Description: "Read Cloudflare Named Tunnel URLs on homeserver310306 (permanent *.stephen.id.vn domains).",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},

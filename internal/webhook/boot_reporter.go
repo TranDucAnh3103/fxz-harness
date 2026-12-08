@@ -51,7 +51,7 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 	}
 
 	uptimeSec := readUptimeSeconds()
-	units := []string{"9router", "picoclaw", "webhook-bridge", "mysql", "docker", "hscc-api", "tunnel-wavelink", "tunnel-memostack", "tunnel-nodepilot"}
+	units := []string{"9router", "picoclaw", "webhook-bridge", "mysql", "docker", "hscc-api", "cloudflared-homeserver"}
 	var svcPairs []string
 	var downList []string
 	for _, u := range units {
@@ -96,6 +96,12 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 }
 
 func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, statusLine string, tunnels map[string]string, svcPairs []string, prefs store.OutputStylePrefs) string {
+	routerLine := ""
+	routerRow := ""
+	if r := strings.TrimSpace(tunnels["9router"]); r != "" {
+		routerLine = "\n- 9Router URL: " + r
+		routerRow = "\n9Router URL      | " + r
+	}
 	if prefs.NoTables {
 		return textutil.LimitDiscordLinkEmbeds(fmt.Sprintf(
 			"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
@@ -103,7 +109,7 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 				"- Trạng thái: %s\n"+
 				"- WaveLink URL: %s\n"+
 				"- MemoStack URL: %s\n"+
-				"- NodePilot URL: %s\n"+
+				"- NodePilot URL: %s%s\n"+
 				"- Services: `%s`",
 			rowID,
 			detectedAt,
@@ -112,6 +118,7 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 			tunnels["wavelink"],
 			tunnels["memostack"],
 			tunnels["nodepilot"],
+			routerLine,
 			strings.Join(svcPairs, " | "),
 		), 1)
 	}
@@ -124,7 +131,7 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 			"-----------------+----------------------------------------------------------\n"+
 			"WaveLink URL     | %s\n"+
 			"MemoStack URL    | %s\n"+
-			"NodePilot URL    | %s\n"+
+			"NodePilot URL    | %s%s\n"+
 			"Services         | %s\n"+
 			"```",
 		rowID,
@@ -134,6 +141,7 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 		tunnels["wavelink"],
 		tunnels["memostack"],
 		tunnels["nodepilot"],
+		routerRow,
 		trimRunes(strings.Join(svcPairs, " | "), 56),
 	), 1)
 }

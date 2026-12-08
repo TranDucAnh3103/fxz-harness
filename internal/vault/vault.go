@@ -100,6 +100,7 @@ type vaultPayload struct {
 	GoogleWorkspace    *GoogleWorkspaceOAuth        `json:"google_workspace,omitempty"`
 	GroqAPIKey         string                       `json:"groq_api_key,omitempty"`
 	OTPChallenges      map[string]OTPChallenge      `json:"otp_challenges,omitempty"`
+	OTPLockedUntil     string                       `json:"otp_locked_until,omitempty"`
 	SensitiveApprovals map[string]SensitiveApproval `json:"sensitive_approvals,omitempty"`
 }
 
