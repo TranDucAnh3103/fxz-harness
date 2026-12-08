@@ -84,6 +84,13 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+	);`); err != nil {
+		return fmt.Errorf("ensure schema_migrations: %w", err)
+	}
+
 	steps := []struct {
 		version int
 		file    string
@@ -95,6 +102,13 @@ func (s *Store) migrate(ctx context.Context) error {
 		{version: 5, file: "005_static_facts.sql"},
 	}
 	for _, st := range steps {
+		var applied int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, st.version).Scan(&applied); err != nil {
+			return fmt.Errorf("check schema_migrations %d: %w", st.version, err)
+		}
+		if applied > 0 {
+			continue
+		}
 		raw, err := migrations.FS.ReadFile(st.file)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", st.file, err)

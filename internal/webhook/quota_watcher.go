@@ -82,7 +82,11 @@ func (s *Server) pollQuotaOnce(ctx context.Context, nr *mcpeco.NineRouterClient,
 	prefs := s.store.GetOutputStylePrefs(pollCtx)
 	msg := formatQuotaAlertMessage(alerts, loc, prefs)
 	if err := s.notifier.SendToChannel(pollCtx, announceChannelID, msg); err != nil {
-		s.logger.Warn("send quota alert failed", "error", err)
+		s.logger.Warn("send quota alert failed; clearing alert state for retry", "error", err)
+		for _, it := range alerts {
+			key := fmt.Sprintf("%s:%s", it.ConnectionID, it.ModelID)
+			_ = s.store.ClearQuotaAlert(pollCtx, key)
+		}
 	}
 }
 

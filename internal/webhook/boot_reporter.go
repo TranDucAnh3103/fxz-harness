@@ -86,7 +86,10 @@ func (s *Server) checkAndReportBootOnce(ctx context.Context, bootChannelID strin
 	prefs := s.store.GetOutputStylePrefs(ctx)
 	msg := formatBootReportMessage(rowID, time.Now().In(loc).Format("2006-01-02 15:04:05 ICT"), uptimeSec, statusLine, tunnels, svcPairs, prefs)
 	if err := s.notifier.SendToChannel(ctx, bootChannelID, msg); err != nil {
-		s.logger.Warn("send boot report failed", "error", err)
+		s.logger.Warn("send boot report failed; queuing in outbox", "error", err)
+		if _, outErr := s.store.EnqueueOutbox(ctx, bootChannelID, msg, fmt.Sprintf("boot:%d", rowID)); outErr != nil {
+			s.logger.Error("enqueue boot report outbox failed", "error", outErr)
+		}
 		return
 	}
 	_ = s.store.MarkBootEventNotified(ctx, rowID)

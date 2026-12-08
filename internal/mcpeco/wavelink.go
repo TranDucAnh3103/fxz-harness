@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
@@ -47,7 +48,7 @@ type WaveLinkClient struct {
 func NewWaveLinkClient(v *vault.Vault) *WaveLinkClient {
 	return &WaveLinkClient{
 		vault: v,
-		http:  &http.Client{Timeout: 45 * time.Second},
+		http:  httputil.NewLowMemClient(45 * time.Second),
 	}
 }
 
@@ -355,23 +356,77 @@ func CompactWaveLinkAudioListJSON(raw json.RawMessage) string {
 	}
 
 	allowedKeys := map[string]bool{
-		"id":               true,
-		"title":            true,
-		"youtube_id":       true,
-		"youtube_video_id": true,
-		"category":         true,
-		"category_name":    true,
-		"tags":             true,
-		"duration":         true,
-		"web_url":          true,
-		"created_at":       true,
+		"id":                   true,
+		"title":                true,
+		"youtube_id":           true,
+		"youtube_video_id":     true,
+		"youtubevideoid":       true,
+		"youtubeurl":           true,
+		"author":               true,
+		"authorname":           true,
+		"category":             true,
+		"category_name":        true,
+		"categoryname":         true,
+		"tags":                 true,
+		"tagnames":             true,
+		"duration":             true,
+		"formattedduration":    true,
+		"totaldurationseconds": true,
+		"totalepisodes":        true,
+		"status":               true,
+		"streamstatus":         true,
+		"isviponly":            true,
+		"viewcount":            true,
+		"web_url":              true,
+		"created_at":           true,
+		"createdat":            true,
 	}
 
 	compactItem := func(m map[string]any) map[string]any {
 		keep := make(map[string]any, len(allowedKeys))
 		for k, v := range m {
-			if !allowedKeys[strings.ToLower(k)] || v == nil {
+			lk := strings.ToLower(k)
+			if !allowedKeys[lk] || v == nil {
 				continue
+			}
+			if lk == "category" {
+				if cm, ok := v.(map[string]any); ok {
+					compactCat := map[string]any{}
+					if cid, ok := cm["id"]; ok && cid != nil {
+						compactCat["id"] = cid
+					}
+					if cname, ok := cm["name"].(string); ok && strings.TrimSpace(cname) != "" {
+						compactCat["name"] = strings.TrimSpace(cname)
+					}
+					if len(compactCat) > 0 {
+						keep[k] = compactCat
+					}
+					continue
+				}
+			}
+			if lk == "tags" {
+				if arr, ok := v.([]any); ok {
+					if len(arr) == 0 {
+						continue
+					}
+					var tagNames []any
+					for _, item := range arr {
+						switch tv := item.(type) {
+						case string:
+							if s := strings.TrimSpace(tv); s != "" {
+								tagNames = append(tagNames, s)
+							}
+						case map[string]any:
+							if name, ok := tv["name"].(string); ok && strings.TrimSpace(name) != "" {
+								tagNames = append(tagNames, strings.TrimSpace(name))
+							}
+						}
+					}
+					if len(tagNames) > 0 {
+						keep[k] = tagNames
+					}
+					continue
+				}
 			}
 			if s, ok := v.(string); ok {
 				trimmed := strings.TrimSpace(s)

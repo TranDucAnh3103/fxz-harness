@@ -3,7 +3,7 @@ package vault
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -222,31 +222,11 @@ func isSixDigitPIN(pin string) bool {
 }
 
 func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
-	prf := func(key, data []byte) []byte {
-		h := hmac.New(sha256.New, key)
-		h.Write(data)
-		return h.Sum(nil)
+	dk, err := pbkdf2.Key(sha256.New, string(password), salt, iter, keyLen)
+	if err != nil {
+		return nil
 	}
-	numBlocks := (keyLen + 31) / 32
-	var dk []byte
-	for block := 1; block <= numBlocks; block++ {
-		u := make([]byte, len(salt)+4)
-		copy(u, salt)
-		u[len(salt)] = byte(block >> 24)
-		u[len(salt)+1] = byte(block >> 16)
-		u[len(salt)+2] = byte(block >> 8)
-		u[len(salt)+3] = byte(block)
-		u = prf(password, u)
-		t := append([]byte(nil), u...)
-		for i := 2; i <= iter; i++ {
-			u = prf(password, u)
-			for j := range t {
-				t[j] ^= u[j]
-			}
-		}
-		dk = append(dk, t...)
-	}
-	return dk[:keyLen]
+	return dk
 }
 
 func hashPIN(pin string, salt []byte) string {
@@ -556,26 +536,22 @@ func (v *Vault) upsertMemoAccountRecord(rec MemoAccount, makeDefault, requirePas
 	nowStr := v.nowFunc().UTC().Format(time.RFC3339)
 	rec.AddedAt = nowStr
 	rec.IsDefault = makeDefault
-	found := false
-	for i := range p.Memo {
-		if strings.EqualFold(p.Memo[i].Alias, rec.Alias) || strings.EqualFold(p.Memo[i].Email, rec.Email) {
-			p.Memo[i].Alias = rec.Alias
-			p.Memo[i].Email = rec.Email
-			p.Memo[i].Password = rec.Password
-			p.Memo[i].UserID = rec.UserID
-			p.Memo[i].AuthMode = rec.AuthMode
-			p.Memo[i].BaseURL = rec.BaseURL
-			if makeDefault {
-				p.Memo[i].IsDefault = true
+	filtered := make([]MemoAccount, 0, len(p.Memo)+1)
+	replaced := false
+	for _, existing := range p.Memo {
+		if strings.EqualFold(existing.Alias, rec.Alias) || strings.EqualFold(existing.Email, rec.Email) {
+			if !replaced {
+				filtered = append(filtered, rec)
+				replaced = true
 			}
-			p.Memo[i].AddedAt = nowStr
-			found = true
-			break
+			continue
 		}
+		filtered = append(filtered, existing)
 	}
-	if !found {
-		p.Memo = append(p.Memo, rec)
+	if !replaced {
+		filtered = append(filtered, rec)
 	}
+	p.Memo = filtered
 	return v.saveLocked(p, key)
 }
 

@@ -105,6 +105,12 @@ func TestNodePilotPINRequiredWithoutSession(t *testing.T) {
 	if _, err := np.ControlStack(context.Background(), "owner1", "", "memostack", "start"); err == nil {
 		t.Fatal("expected ControlStack to fail without active PIN or session")
 	}
+	if _, err := v.UnlockRootPIN("owner1", "123456"); err != nil {
+		t.Fatalf("UnlockRootPIN: %v", err)
+	}
+	if _, err := np.ControlStack(context.Background(), "owner1", "", "wavelink", "rm"); err == nil {
+		t.Fatal("expected ControlStack to reject invalid action 'rm'")
+	}
 }
 
 func TestSignMemoStackJWT(t *testing.T) {
@@ -199,5 +205,68 @@ func TestMemoClientUpdateAndFindRelatedNotes(t *testing.T) {
 	}
 	if len(unrelated) != 0 {
 		t.Fatalf("expected no related notes for unrelated topic, got %+v", unrelated)
+	}
+}
+
+func TestMemoClientPGVectorSemanticAnd401Retry(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("JWT_SECRET=test-jwt-secret-key\n"), 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	t.Setenv("MEMOSTACK_ENV_FILE", envPath)
+
+	searchCalls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ai/search":
+			searchCalls++
+			if searchCalls == 1 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"success":false,"error":"expired"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"data":[{"note_id":"pg123","content_chunk":"Cau hinh Tailscale subnet va NodePilot","metadata":{"title":"Ha tang Tailscale","tags":["infra","tailscale"]},"similarity":0.91}]}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/notes"):
+			_, _ = w.Write([]byte(`{"success":true,"data":{"notes":[]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	v, err := vault.Open(filepath.Join(dir, "secrets"))
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	if err := v.UpsertMemoAccountLocalJWT("main", "stephen@example.com", "user-id-1", ts.URL, true); err != nil {
+		t.Fatalf("UpsertMemoAccountLocalJWT: %v", err)
+	}
+
+	client := NewMemoClient(v)
+	client.http = ts.Client()
+
+	// Seed a stale cached token to verify 401 triggers refresh + 1 retry
+	client.mu.Lock()
+	client.tokens["main"] = cachedJWT{token: "stale-tok", baseURL: ts.URL, expires: time.Now().Add(5 * time.Minute)}
+	client.mu.Unlock()
+
+	results, alias, err := client.SearchNotes(context.Background(), "main", "Tailscale", "semantic", 5)
+	if err != nil {
+		t.Fatalf("SearchNotes semantic after 401 retry: %v", err)
+	}
+	if searchCalls != 2 || alias != "main" || len(results) != 1 {
+		t.Fatalf("expected 2 search calls and 1 parsed pgvector result, got calls=%d alias=%s len=%d", searchCalls, alias, len(results))
+	}
+	if results[0].ID != "pg123" || results[0].Title != "Ha tang Tailscale" || !strings.Contains(results[0].Content, "Tailscale") || len(results[0].Tags) != 2 {
+		t.Fatalf("pgvector fields not mapped properly: %+v", results[0])
+	}
+
+	related, _, err := client.FindRelatedNotes(context.Background(), "main", "Ha tang Tailscale", "Cau hinh NodePilot", 3)
+	if err != nil {
+		t.Fatalf("FindRelatedNotes pgvector: %v", err)
+	}
+	if len(related) != 1 || related[0].ID != "pg123" {
+		t.Fatalf("expected pg123 from semantic FindRelatedNotes, got %+v", related)
 	}
 }

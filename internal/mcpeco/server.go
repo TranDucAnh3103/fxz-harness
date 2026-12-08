@@ -1,6 +1,7 @@
 package mcpeco
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,9 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 		Description: "List MemoStack accounts (redacted).",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(_ context.Context, _ json.RawMessage) (string, error) {
+			if v == nil {
+				return "", fmt.Errorf("vault chưa khởi tạo")
+			}
 			accs, err := v.ListMemoAccountsSafe()
 			if err != nil {
 				return "", err
@@ -56,7 +60,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				Tag     string `json:"tag"`
 				Limit   int    `json:"limit"`
 			}
-			_ = json.Unmarshal(raw, &in)
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
 			notes, alias, err := memo.ListNotes(ctx, in.Account, in.Query, in.Tag, in.Limit)
 			if err != nil {
 				return "", err
@@ -237,7 +245,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			var in struct {
 				Limit int `json:"limit"`
 			}
-			_ = json.Unmarshal(raw, &in)
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
 			pls, err := yt.ListMyPlaylists(ctx, in.Limit)
 			if err != nil {
 				return "", err
@@ -327,9 +339,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			}
 			ytConnected := false
 			ytLabel := ""
-			if ytCfg, err := v.GetYouTubeOAuth(); err == nil && ytCfg.RefreshToken != "" {
-				ytConnected = true
-				ytLabel = ytCfg.AccountLabel
+			if v != nil {
+				if ytCfg, err := v.GetYouTubeOAuth(); err == nil && ytCfg.RefreshToken != "" {
+					ytConnected = true
+					ytLabel = ytCfg.AccountLabel
+				}
 			}
 			return marshalJSON(map[string]any{
 				"youtube_oauth_connected": ytConnected,
@@ -353,7 +367,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			var in struct {
 				Playlist string `json:"playlist"`
 			}
-			_ = json.Unmarshal(raw, &in)
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
 			report, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, in.Playlist, 15)
 			if err != nil && len(report.Results) == 0 {
 				return "", err
@@ -391,7 +409,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				Search string `json:"search"`
 				Limit  int    `json:"limit"`
 			}
-			_ = json.Unmarshal(raw, &in)
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
 			data, err := wl.ListAudios(ctx, in.Search, in.Limit)
 			if err != nil {
 				return "", err
@@ -494,7 +516,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			var in struct {
 				Limit int `json:"limit"`
 			}
-			_ = json.Unmarshal(raw, &in)
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
 			hist, err := np.MetricsHistory(ctx, in.Limit)
 			if err != nil {
 				return "", err
@@ -516,7 +542,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			var in struct {
 				Limit int `json:"limit"`
 			}
-			_ = json.Unmarshal(raw, &in)
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
 			data, err := np.AuditAndBootHistory(ctx, in.Limit)
 			if err != nil {
 				return "", err

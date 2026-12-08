@@ -216,29 +216,43 @@ func (d *DiscordAdminClient) RemoveBot(ctx context.Context, botTarget, pin strin
 	if err != nil {
 		return nil, err
 	}
-	var foundID, foundName string
+	var matches []struct{ id, name string }
 	for _, b := range bots {
 		id, _ := b["id"].(string)
 		uname, _ := b["username"].(string)
 		nick, _ := b["nick"].(string)
-		if id == botTarget || strings.Contains(strings.ToLower(uname), target) || strings.Contains(strings.ToLower(nick), target) {
-			foundID = id
-			foundName = uname
+		if id == botTarget {
+			matches = []struct{ id, name string }{{id: id, name: uname}}
 			break
 		}
+		if strings.Contains(strings.ToLower(uname), target) || strings.Contains(strings.ToLower(nick), target) {
+			matches = append(matches, struct{ id, name string }{id: id, name: uname})
+		}
 	}
-	if foundID == "" {
+	if len(matches) == 0 {
 		return nil, fmt.Errorf("không tìm thấy bot %q trong server", botTarget)
 	}
-	// Never kick self
+	if len(matches) > 1 {
+		names := make([]string, 0, len(matches))
+		for _, m := range matches {
+			names = append(names, fmt.Sprintf("%s (%s)", m.name, m.id))
+		}
+		return nil, fmt.Errorf("tên bot %q khớp nhiều bot (%s); hãy truyền chính xác bot_id", botTarget, strings.Join(names, ", "))
+	}
+	foundID, foundName := matches[0].id, matches[0].name
+	// Never kick self (fail closed if @me check errors)
 	meRaw, err := d.doAPI(ctx, http.MethodGet, "/users/@me", nil)
-	if err == nil {
-		var me struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal(meRaw, &me) == nil && me.ID == foundID {
-			return nil, errors.New("không thể tự xóa chính FXZ harness khỏi server")
-		}
+	if err != nil {
+		return nil, fmt.Errorf("không thể xác minh bot ID bản thân trước khi xóa: %w", err)
+	}
+	var me struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(meRaw, &me); err != nil || me.ID == "" {
+		return nil, errors.New("không đọc được bot ID bản thân; hủy thao tác để tránh tự kick")
+	}
+	if me.ID == foundID {
+		return nil, errors.New("không thể tự xóa chính FXZ harness khỏi server")
 	}
 	if _, err := d.doAPI(ctx, http.MethodDelete, fmt.Sprintf("/guilds/%s/members/%s", d.guildID, foundID), nil); err != nil {
 		return nil, err
@@ -246,22 +260,22 @@ func (d *DiscordAdminClient) RemoveBot(ctx context.Context, botTarget, pin strin
 	return map[string]any{"ok": true, "removed_bot_id": foundID, "removed_bot_name": foundName}, nil
 }
 
-func loadProtectedChannels() map[string]string {
+func loadProtectedChannels() (map[string]string, error) {
 	policyPath := strings.TrimSpace(os.Getenv("FXZ_DISCORD_POLICY_FILE"))
 	if policyPath == "" {
 		policyPath = "/opt/harness-agent/config/discord-policy.json"
 	}
 	raw, err := os.ReadFile(policyPath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var doc struct {
 		ProtectedChannels map[string]string `json:"protected_channels"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil
+		return nil, err
 	}
-	return doc.ProtectedChannels
+	return doc.ProtectedChannels, nil
 }
 
 func (d *DiscordAdminClient) ManageChannel(ctx context.Context, action, name, kind, parentID, channelID, topic, pin string) (map[string]any, error) {
@@ -315,7 +329,16 @@ func (d *DiscordAdminClient) ManageChannel(ctx context.Context, action, name, ki
 		if strings.TrimSpace(channelID) == "" || strings.TrimSpace(name) == "" {
 			return nil, errors.New("channel_id và name là bắt buộc khi đổi tên kênh")
 		}
-		if prot := loadProtectedChannels(); prot != nil {
+		prot, protErr := loadProtectedChannels()
+		if protErr != nil {
+			if err := d.ensureSensitivePIN(pin, "discord_rename_channel:"+strings.TrimSpace(channelID)); err != nil {
+				return map[string]any{
+					"blocked_requires_pin": true,
+					"reason":               fmt.Sprintf("không đọc được protected_channels (%v); yêu cầu PIN Root 6 số", protErr),
+					"instruction":          "Không thể xác minh danh sách kênh bảo vệ; hãy xác thực PIN Root 6 số trước khi đổi tên kênh.",
+				}, nil
+			}
+		} else if prot != nil {
 			if label, isProt := prot[strings.TrimSpace(channelID)]; isProt {
 				if err := d.ensureSensitivePIN(pin, "discord_rename_protected_channel:"+label); err != nil {
 					return map[string]any{
@@ -342,7 +365,11 @@ func (d *DiscordAdminClient) ManageChannel(ctx context.Context, action, name, ki
 		if strings.TrimSpace(channelID) == "" {
 			return nil, errors.New("channel_id là bắt buộc khi xóa kênh")
 		}
-		if prot := loadProtectedChannels(); prot != nil {
+		prot, protErr := loadProtectedChannels()
+		if protErr != nil {
+			return nil, fmt.Errorf("không đọc được protected_channels trong discord-policy.json (%w); từ chối xóa kênh để bảo vệ hệ thống", protErr)
+		}
+		if prot != nil {
 			if label, isProt := prot[strings.TrimSpace(channelID)]; isProt {
 				return map[string]any{
 					"ok":                false,

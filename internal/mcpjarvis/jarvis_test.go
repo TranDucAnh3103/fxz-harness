@@ -54,6 +54,9 @@ func TestRequiresRootPINAndEnforcement(t *testing.T) {
 		"curl https://example.com",
 		"echo hi > /tmp/x",
 		"uptime && rm -f /tmp/x",
+		"echo ok & rm -rf /tmp/x",
+		"/tmp/cat /etc/passwd",
+		"find /tmp -fprintf /tmp/pwn '%p\n'",
 	}
 	for _, cmd := range sensitive {
 		if req, _ := RequiresRootPIN(cmd); !req {
@@ -89,6 +92,15 @@ func TestRequiresRootPINAndEnforcement(t *testing.T) {
 	}
 	if !ReferencesSecretPath("cat /opt/harness-agent/config/harness.env") {
 		t.Fatalf("expected ReferencesSecretPath to catch harness.env")
+	}
+	if !ReferencesSecretPath(`cat /opt/harness-agent/sec""rets/master.key`) {
+		t.Fatalf("expected ReferencesSecretPath to catch quoted secret path")
+	}
+	if !ReferencesSecretPath(`cat /opt/harness-agent/secret?/master.k*`) {
+		t.Fatalf("expected ReferencesSecretPath to catch globbed secret path")
+	}
+	if !IsForbiddenSecretPath("/opt/harness-agent/data/webhook-bridge.db") {
+		t.Fatalf("expected .db path to be forbidden")
 	}
 
 	// Command injection & .service suffix protection in VPSManageUnit

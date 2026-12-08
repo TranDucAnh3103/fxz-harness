@@ -248,13 +248,70 @@ func (v *Vault) CreateOTPChallenge(purpose, detail, sentToEmail string) (challen
 	return id, code, exp, nil
 }
 
+// verifyOTPLocked verifies an unconsumed OTP inside an already-locked vault payload.
+func (v *Vault) verifyOTPLocked(p *vaultPayload, key []byte, challengeID, purpose, rawCode string, now time.Time) (OTPChallenge, bool, error) {
+	code := NormalizeSpokenDigits(rawCode)
+	if !isSixDigitPIN(code) {
+		return OTPChallenge{}, false, ErrOTPWrong
+	}
+	purpose = strings.ToLower(strings.TrimSpace(purpose))
+
+	var targetKey string
+	var ch OTPChallenge
+	if strings.TrimSpace(challengeID) != "" {
+		c, ok := p.OTPChallenges[strings.TrimSpace(challengeID)]
+		if !ok {
+			return OTPChallenge{}, false, ErrOTPNotFound
+		}
+		targetKey = c.ID
+		ch = c
+	} else {
+		for k, c := range p.OTPChallenges {
+			if c.VerifiedAt != "" {
+				continue
+			}
+			if purpose != "" && c.Purpose != purpose {
+				continue
+			}
+			if exp, err := time.Parse(time.RFC3339, c.ExpiresAt); err == nil && now.Before(exp) {
+				targetKey = k
+				ch = c
+				break
+			}
+		}
+	}
+	if targetKey == "" || ch.VerifiedAt != "" {
+		return OTPChallenge{}, false, ErrOTPNotFound
+	}
+	exp, err := time.Parse(time.RFC3339, ch.ExpiresAt)
+	if err != nil || now.After(exp) {
+		delete(p.OTPChallenges, targetKey)
+		return OTPChallenge{}, true, ErrOTPExpired
+	}
+
+	expectedHash := hmacOTPDigest(key, ch.ID, ch.Purpose, code)
+	if !hmac.Equal([]byte(expectedHash), []byte(ch.CodeHashHex)) {
+		ch.Attempts++
+		if ch.Attempts >= otpMaxAttempts {
+			delete(p.OTPChallenges, targetKey)
+			return OTPChallenge{}, true, ErrOTPLocked
+		}
+		p.OTPChallenges[targetKey] = ch
+		return OTPChallenge{}, true, fmt.Errorf("%w (còn %d lần thử)", ErrOTPWrong, otpMaxAttempts-ch.Attempts)
+	}
+
+	ch.VerifiedAt = now.Format(time.RFC3339)
+	ch.GrantUntil = now.Add(otpVerifiedGrantTTL).Format(time.RFC3339)
+	p.OTPChallenges[targetKey] = ch
+	return ch, true, nil
+}
+
 // VerifyOTPChallenge verifies a 6-digit OTP code (supports spoken Vietnamese digits) and marks it verified.
 func (v *Vault) VerifyOTPChallenge(challengeID, purpose, rawCode string) (OTPChallenge, error) {
 	code := NormalizeSpokenDigits(rawCode)
 	if !isSixDigitPIN(code) {
 		return OTPChallenge{}, ErrOTPWrong
 	}
-	purpose = strings.ToLower(strings.TrimSpace(purpose))
 
 	unlock, err := v.lockWithFile()
 	if err != nil {
@@ -266,55 +323,13 @@ func (v *Vault) VerifyOTPChallenge(challengeID, purpose, rawCode string) (OTPCha
 		return OTPChallenge{}, err
 	}
 	now := v.nowFunc().UTC()
-
-	var targetKey string
-	var ch OTPChallenge
-	if strings.TrimSpace(challengeID) != "" {
-		c, ok := p.OTPChallenges[strings.TrimSpace(challengeID)]
-		if !ok {
-			return OTPChallenge{}, ErrOTPNotFound
-		}
-		targetKey = c.ID
-		ch = c
-	} else {
-		for k, c := range p.OTPChallenges {
-			if purpose != "" && c.Purpose != purpose {
-				continue
-			}
-			if exp, err := time.Parse(time.RFC3339, c.ExpiresAt); err == nil && now.Before(exp) {
-				targetKey = k
-				ch = c
-				break
-			}
+	ch, dirty, err := v.verifyOTPLocked(&p, key, challengeID, purpose, code, now)
+	if dirty {
+		if saveErr := v.saveLocked(p, key); saveErr != nil && err == nil {
+			return OTPChallenge{}, saveErr
 		}
 	}
-	if targetKey == "" {
-		return OTPChallenge{}, ErrOTPNotFound
-	}
-	exp, err := time.Parse(time.RFC3339, ch.ExpiresAt)
-	if err != nil || now.After(exp) {
-		delete(p.OTPChallenges, targetKey)
-		_ = v.saveLocked(p, key)
-		return OTPChallenge{}, ErrOTPExpired
-	}
-
-	expectedHash := hmacOTPDigest(key, ch.ID, ch.Purpose, code)
-	if !hmac.Equal([]byte(expectedHash), []byte(ch.CodeHashHex)) {
-		ch.Attempts++
-		if ch.Attempts >= otpMaxAttempts {
-			delete(p.OTPChallenges, targetKey)
-			_ = v.saveLocked(p, key)
-			return OTPChallenge{}, ErrOTPLocked
-		}
-		p.OTPChallenges[targetKey] = ch
-		_ = v.saveLocked(p, key)
-		return OTPChallenge{}, fmt.Errorf("%w (còn %d lần thử)", ErrOTPWrong, otpMaxAttempts-ch.Attempts)
-	}
-
-	ch.VerifiedAt = now.Format(time.RFC3339)
-	ch.GrantUntil = now.Add(otpVerifiedGrantTTL).Format(time.RFC3339)
-	p.OTPChallenges[targetKey] = ch
-	if err := v.saveLocked(p, key); err != nil {
+	if err != nil {
 		return OTPChallenge{}, err
 	}
 	return ch, nil
@@ -326,10 +341,6 @@ func (v *Vault) ResetRootPINWithOTP(rawOTP, rawNewPIN string) error {
 	if !isSixDigitPIN(newPIN) {
 		return ErrInvalidPIN
 	}
-	ch, err := v.VerifyOTPChallenge("", "reset_pin", rawOTP)
-	if err != nil {
-		return err
-	}
 	unlock, err := v.lockWithFile()
 	if err != nil {
 		return err
@@ -337,6 +348,14 @@ func (v *Vault) ResetRootPINWithOTP(rawOTP, rawNewPIN string) error {
 	defer unlock()
 	p, key, err := v.loadLocked()
 	if err != nil {
+		return err
+	}
+	now := v.nowFunc().UTC()
+	ch, dirty, err := v.verifyOTPLocked(&p, key, "", "reset_pin", rawOTP, now)
+	if err != nil {
+		if dirty {
+			_ = v.saveLocked(p, key)
+		}
 		return err
 	}
 	salt := make([]byte, 16)
@@ -347,7 +366,7 @@ func (v *Vault) ResetRootPINWithOTP(rawOTP, rawNewPIN string) error {
 		SaltHex:   hex.EncodeToString(salt),
 		HashHex:   hashPIN(newPIN, salt),
 		Sessions:  make(map[string]string),
-		UpdatedAt: v.nowFunc().UTC().Format(time.RFC3339),
+		UpdatedAt: now.Format(time.RFC3339),
 	}
 	p.SensitiveApprovals = nil
 	delete(p.OTPChallenges, ch.ID)
@@ -360,10 +379,6 @@ func (v *Vault) ChangeRootPINWithOTP(rawOldPIN, rawNewPIN, rawOTP string) error 
 	newPIN := NormalizeSpokenDigits(rawNewPIN)
 	if !isSixDigitPIN(oldPIN) || !isSixDigitPIN(newPIN) {
 		return ErrInvalidPIN
-	}
-	ch, err := v.VerifyOTPChallenge("", "change_pin", rawOTP)
-	if err != nil {
-		return err
 	}
 	unlock, err := v.lockWithFile()
 	if err != nil {
@@ -393,6 +408,13 @@ func (v *Vault) ChangeRootPINWithOTP(rawOldPIN, rawNewPIN, rawOTP string) error 
 		_ = v.saveLocked(p, key)
 		return ErrWrongPIN
 	}
+	ch, dirty, err := v.verifyOTPLocked(&p, key, "", "change_pin", rawOTP, now)
+	if err != nil {
+		if dirty {
+			_ = v.saveLocked(p, key)
+		}
+		return err
+	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return err
@@ -401,7 +423,7 @@ func (v *Vault) ChangeRootPINWithOTP(rawOldPIN, rawNewPIN, rawOTP string) error 
 		SaltHex:   hex.EncodeToString(salt),
 		HashHex:   hashPIN(newPIN, salt),
 		Sessions:  make(map[string]string),
-		UpdatedAt: v.nowFunc().UTC().Format(time.RFC3339),
+		UpdatedAt: now.Format(time.RFC3339),
 	}
 	p.SensitiveApprovals = nil
 	delete(p.OTPChallenges, ch.ID)

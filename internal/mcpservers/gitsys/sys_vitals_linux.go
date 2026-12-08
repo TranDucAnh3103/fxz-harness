@@ -100,12 +100,15 @@ func ReadSystemVitals(ctx context.Context, includeServices, includeDocker bool) 
 		v.SystemdServices = make(map[string]string, len(defaultWatchedServices))
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		args := append([]string{"is-active"}, defaultWatchedServices...)
-		out, _ := exec.CommandContext(cctx, "systemctl", args...).Output()
+		out, sysErr := exec.CommandContext(cctx, "systemctl", args...).Output()
 		cancel()
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		rawOut := strings.TrimSpace(string(out))
+		lines := strings.Split(rawOut, "\n")
 		for i, unit := range defaultWatchedServices {
 			state := "inactive"
-			if i < len(lines) {
+			if sysErr != nil && rawOut == "" {
+				state = "unknown"
+			} else if i < len(lines) {
 				if s := strings.TrimSpace(lines[i]); s != "" {
 					state = s
 				}

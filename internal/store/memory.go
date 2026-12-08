@@ -33,7 +33,7 @@ type DailyObservation struct {
 // NormalizeMemoryCategory restricts categories to known domains, defaulting to "preference".
 func NormalizeMemoryCategory(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "work", "study", "tech", "habit", "goal", "preference":
+	case "work", "study", "tech", "habit", "goal", "preference", "security", "vps-jarvis":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "preference"

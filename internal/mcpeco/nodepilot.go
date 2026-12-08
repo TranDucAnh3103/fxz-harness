@@ -31,6 +31,15 @@ var (
 		"9router":          true,
 		"webhook-bridge":   true,
 	}
+	criticalStopServices = map[string]bool{
+		"docker":         true,
+		"nginx":          true,
+		"9router":        true,
+		"webhook-bridge": true,
+		"hscc-api":       true,
+		"mysql":          true,
+		"picoclaw":       true,
+	}
 	allowedDockerContainers = map[string]bool{
 		"wavelink-backend":     true,
 		"memostack-api":        true,
@@ -224,9 +233,6 @@ func (c *NodePilotClient) ServiceLogs(ctx context.Context, target string, lines 
 
 // ControlService runs start/stop/restart on an allowlisted systemd service or Docker container after Root PIN check.
 func (c *NodePilotClient) ControlService(ctx context.Context, userID, pin, kind, name, action string) (map[string]any, error) {
-	if err := c.authorize(userID, pin); err != nil {
-		return nil, err
-	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
 	case "start", "stop", "restart":
@@ -236,6 +242,15 @@ func (c *NodePilotClient) ControlService(ctx context.Context, userID, pin, kind,
 
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	name = strings.TrimSpace(name)
+	if (kind == "systemd" || kind == "service") && action == "stop" && criticalStopServices[normalizeServiceTarget(name)] {
+		if err := c.authorizeFreshSensitive(userID, pin, "vps_control_service stop:"+name); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := c.authorize(userID, pin); err != nil {
+			return nil, err
+		}
+	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -288,6 +303,11 @@ func (c *NodePilotClient) ControlStack(ctx context.Context, userID, pin, stack, 
 	if action == "" {
 		action = "start"
 	}
+	switch action {
+	case "start", "restart", "redeploy":
+	default:
+		return nil, fmt.Errorf("action không hợp lệ (chọn: start, restart, redeploy)")
+	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
@@ -312,20 +332,32 @@ func (c *NodePilotClient) ControlStack(ctx context.Context, userID, pin, stack, 
 		if action == "redeploy" {
 			run("redeploy-wavelink.sh", "/home/stephen/redeploy-wavelink.sh")
 		} else {
-			run("mysql start", "sudo", "-n", "systemctl", "start", "mysql")
-			run("wavelink-backend "+action, "docker", action, "wavelink-backend")
+			run("mysql start", "sudo", "-n", "/usr/bin/systemctl", "start", "mysql")
+			out, err := runDockerCombined(cmdCtx, action, "wavelink-backend")
+			if err != nil {
+				logLines = append(logLines, fmt.Sprintf("[ERR] wavelink-backend %s: %v (%s)", action, err, strings.TrimSpace(string(out))))
+			} else {
+				logLines = append(logLines, fmt.Sprintf("[OK] wavelink-backend %s", action))
+			}
 		}
 	case "nodepilot":
-		run("hscc-api "+action, "sudo", "-n", "systemctl", action, "hscc-api")
+		if action == "redeploy" {
+			return nil, fmt.Errorf("stack nodepilot chỉ hỗ trợ start hoặc restart")
+		}
+		run("hscc-api "+action, "sudo", "-n", "/usr/bin/systemctl", action, "hscc-api")
 	case "tunnels":
 		run("restart-tunnel.sh", "/home/stephen/restart-tunnel.sh")
 	case "all":
-		run("docker.service start", "sudo", "-n", "systemctl", "start", "docker")
-		run("mysql.service start", "sudo", "-n", "systemctl", "start", "mysql")
-		run("hscc-api start", "sudo", "-n", "systemctl", "start", "hscc-api")
+		run("docker.service start", "sudo", "-n", "/usr/bin/systemctl", "start", "docker")
+		run("mysql.service start", "sudo", "-n", "/usr/bin/systemctl", "start", "mysql")
+		run("hscc-api start", "sudo", "-n", "/usr/bin/systemctl", "start", "hscc-api")
 		run("memostack up -d", "docker", "compose", "-f", "/home/stephen/memostack/docker-compose.yml", "up", "-d")
-		run("wavelink-backend start", "docker", "start", "wavelink-backend")
-		run("tunnels start", "sudo", "-n", "systemctl", "start", "tunnel-wavelink", "tunnel-memostack", "tunnel-nodepilot")
+		if out, err := runDockerCombined(cmdCtx, "start", "wavelink-backend"); err != nil {
+			logLines = append(logLines, fmt.Sprintf("[ERR] wavelink-backend start: %v (%s)", err, strings.TrimSpace(string(out))))
+		} else {
+			logLines = append(logLines, "[OK] wavelink-backend start")
+		}
+		run("tunnels start", "sudo", "-n", "/usr/bin/systemctl", "start", "tunnel-wavelink", "tunnel-memostack", "tunnel-nodepilot")
 		time.Sleep(3 * time.Second)
 	default:
 		return nil, fmt.Errorf("stack không hợp lệ (chọn: memostack, wavelink, nodepilot, tunnels, all)")
@@ -337,6 +369,22 @@ func (c *NodePilotClient) ControlStack(ctx context.Context, userID, pin, stack, 
 		"steps":       logLines,
 		"tunnel_urls": ReadAllTunnelURLs(),
 	}, nil
+}
+
+func (c *NodePilotClient) authorizeFreshSensitive(userID, pin, purpose string) error {
+	if c.vault == nil {
+		return fmt.Errorf("vault chưa được cấu hình")
+	}
+	if strings.TrimSpace(pin) != "" {
+		_, err := c.vault.VerifyFreshSensitivePIN("owner", pin, purpose)
+		return err
+	}
+	if _, ok, err := c.vault.HasFreshSensitiveApproval("owner"); err != nil {
+		return err
+	} else if ok {
+		return nil
+	}
+	return fmt.Errorf("dừng dịch vụ trọng yếu yêu cầu Root PIN 6 số còn hạn 5 phút (/sec-verify-pin)")
 }
 
 func (c *NodePilotClient) authorize(userID, pin string) error {
@@ -356,13 +404,17 @@ func (c *NodePilotClient) getHSCCReadOnly() (*sql.DB, error) {
 	if c.hsccDB != nil {
 		return c.hsccDB, nil
 	}
-	dsn := fmt.Sprintf("file:%s?mode=ro&_busy_timeout=3000", c.hsccDBPath)
+	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(3000)", c.hsccDBPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	c.hsccDB = db
 	return db, nil
 }

@@ -517,11 +517,17 @@ func firstNonEmptyStr(vals ...string) string {
 func callInternalBridge(ctx context.Context, path string, payload map[string]any) ([]byte, error) {
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("FXZ_BRIDGE_URL")), "/")
 	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("FXZ_VAULT_API_URL")), "/")
+	}
+	if base == "" {
 		base = "http://127.0.0.1:8090"
 	}
 	tok := strings.TrimSpace(os.Getenv("FXZ_INTERNAL_TOKEN"))
 	if tok == "" {
-		return nil, errors.New("FXZ_INTERNAL_TOKEN not set")
+		tok = strings.TrimSpace(os.Getenv("VAULT_INTERNAL_TOKEN"))
+	}
+	if tok == "" {
+		return nil, errors.New("FXZ_INTERNAL_TOKEN / VAULT_INTERNAL_TOKEN not set")
 	}
 	b, _ := json.Marshal(payload)
 	ct := "application/json"

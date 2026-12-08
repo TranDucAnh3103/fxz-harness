@@ -172,6 +172,8 @@ func (g *GoogleWorkspaceClient) GmailSearch(ctx context.Context, query string, m
 	items := make([]map[string]any, len(list.Messages))
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
 	for idx, m := range list.Messages {
 		wg.Add(1)
 		go func(i int, msgID string) {
@@ -182,6 +184,11 @@ func (g *GoogleWorkspaceClient) GmailSearch(ctx context.Context, query string, m
 				"https://gmail.googleapis.com/gmail/v1/users/me/messages/"+url.PathEscape(msgID)+"?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date",
 				nil)
 			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
 				return
 			}
 			var msg struct {
@@ -219,6 +226,9 @@ func (g *GoogleWorkspaceClient) GmailSearch(ctx context.Context, query string, m
 		if it != nil {
 			out = append(out, it)
 		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return out, nil
 }
@@ -268,6 +278,9 @@ func (g *GoogleWorkspaceClient) GmailSend(ctx context.Context, to, subject, body
 	if to == "" || subject == "" {
 		return nil, errors.New("to và subject là bắt buộc")
 	}
+	if strings.ContainsAny(to, "\r\n") || strings.ContainsAny(subject, "\r\n") {
+		return nil, errors.New("to và subject không được chứa ký tự xuống dòng")
+	}
 	mimeMsg := fmt.Sprintf("To: %s\r\nSubject: =?UTF-8?B?%s?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\n%s",
 		to, base64.StdEncoding.EncodeToString([]byte(subject)), body)
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(mimeMsg))
@@ -288,7 +301,7 @@ func (g *GoogleWorkspaceClient) GmailSend(ctx context.Context, to, subject, body
 	if err != nil {
 		return nil, err
 	}
-	var out map[string]any
+	out := make(map[string]any)
 	_ = json.Unmarshal(raw, &out)
 	out["draft_only"] = draftOnly
 	return out, nil

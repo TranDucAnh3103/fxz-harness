@@ -218,6 +218,13 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 	return out.AccessToken, true, nil
 }
 
+func (c *YouTubeClient) invalidateAccessToken() {
+	c.tokMu.Lock()
+	c.cachedTok = ""
+	c.tokExpiry = time.Time{}
+	c.tokMu.Unlock()
+}
+
 func (c *YouTubeClient) fetchMyChannelTitle(ctx context.Context, accessToken string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeAPIBaseURL+"/channels?part=snippet&mine=true", nil)
 	if err != nil {
@@ -229,6 +236,10 @@ func (c *YouTubeClient) fetchMyChannelTitle(ctx context.Context, accessToken str
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("youtube channels HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
 	var data struct {
 		Items []struct {
 			Snippet struct {
@@ -236,7 +247,7 @@ func (c *YouTubeClient) fetchMyChannelTitle(ctx context.Context, accessToken str
 			} `json:"snippet"`
 		} `json:"items"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+	if err := json.Unmarshal(raw, &data); err != nil {
 		return "", err
 	}
 	if len(data.Items) > 0 {
@@ -250,27 +261,38 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 	if limit <= 0 || limit > 50 {
 		limit = 25
 	}
-	tok, configured, err := c.fetchAccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !configured || tok == "" {
-		return nil, errors.New("chưa kết nối tài khoản YouTube cá nhân (hãy dùng /yt-connect để xác thực OAuth 2.0)")
-	}
-	u := fmt.Sprintf("%s/playlists?part=snippet,contentDetails,status&mine=true&maxResults=%d", youtubeAPIBaseURL, limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("youtube list playlists HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	var raw []byte
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, configured, err := c.fetchAccessToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !configured || tok == "" {
+			return nil, errors.New("chưa kết nối tài khoản YouTube cá nhân (hãy dùng /yt-connect để xác thực OAuth 2.0)")
+		}
+		u := fmt.Sprintf("%s/playlists?part=snippet,contentDetails,status&mine=true&maxResults=%d", youtubeAPIBaseURL, limit)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.invalidateAccessToken()
+			if attempt == 0 {
+				continue
+			}
+		}
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("youtube list playlists HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		}
+		raw = b
+		break
 	}
 	var payload struct {
 		Items []struct {
@@ -322,10 +344,15 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 	}
 	var oauthErr string
 	if c.vault != nil {
-		tok, configured, err := c.fetchAccessToken(ctx)
-		if configured && err != nil {
-			oauthErr = err.Error()
-		} else if configured && tok != "" {
+		for attempt := 0; attempt < 2; attempt++ {
+			tok, configured, err := c.fetchAccessToken(ctx)
+			if configured && err != nil {
+				oauthErr = err.Error()
+				break
+			}
+			if !configured || tok == "" {
+				break
+			}
 			items, skipped, truncated, apiErr := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit)
 			if apiErr == nil {
 				return PlaylistFetchResult{
@@ -336,6 +363,11 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 				}, nil
 			}
 			oauthErr = apiErr.Error()
+			if errors.Is(apiErr, errYouTubeUnauthorized) && attempt == 0 {
+				c.invalidateAccessToken()
+				continue
+			}
+			break
 		}
 	}
 	feedURL := youtubeAtomBaseURL + "?playlist_id=" + url.QueryEscape(strings.TrimSpace(playlistID))
@@ -377,6 +409,8 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 	}, nil
 }
 
+var errYouTubeUnauthorized = errors.New("youtube oauth unauthorized")
+
 func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken, playlistID string, limit int) ([]YouTubeVideoItem, int, bool, error) {
 	const maxPages = 20
 	out := make([]YouTubeVideoItem, 0, min(limit, 50))
@@ -406,6 +440,9 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, skippedUnavailable, false, fmt.Errorf("%w: HTTP 401: %s", errYouTubeUnauthorized, strings.TrimSpace(string(raw)))
+		}
 		if resp.StatusCode >= 300 {
 			return nil, skippedUnavailable, false, fmt.Errorf("youtube playlistItems HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
