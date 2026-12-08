@@ -43,29 +43,42 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_list_notes",
-		Description: "List MemoStack notes (secrets masked).",
+		Description: "List MemoStack notes with optional search, tag, folder, archive, or trash filters (secrets masked).",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"account": map[string]any{"type": "string", "description": "Alias/email."},
-				"query":   map[string]any{"type": "string"},
-				"tag":     map[string]any{"type": "string"},
-				"limit":   map[string]any{"type": "integer"},
+				"account":     map[string]any{"type": "string", "description": "Alias/email."},
+				"query":       map[string]any{"type": "string"},
+				"tag":         map[string]any{"type": "string"},
+				"folder_id":   map[string]any{"type": "string"},
+				"is_archived": map[string]any{"type": "boolean"},
+				"is_deleted":  map[string]any{"type": "boolean", "description": "Set true to list notes currently in Trash."},
+				"limit":       map[string]any{"type": "integer"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
-				Account string `json:"account"`
-				Query   string `json:"query"`
-				Tag     string `json:"tag"`
-				Limit   int    `json:"limit"`
+				Account    string `json:"account"`
+				Query      string `json:"query"`
+				Tag        string `json:"tag"`
+				FolderID   string `json:"folder_id"`
+				IsArchived *bool  `json:"is_archived"`
+				IsDeleted  *bool  `json:"is_deleted"`
+				Limit      int    `json:"limit"`
 			}
 			if len(bytes.TrimSpace(raw)) > 0 {
 				if err := json.Unmarshal(raw, &in); err != nil {
 					return "", fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
-			notes, alias, err := memo.ListNotes(ctx, in.Account, in.Query, in.Tag, in.Limit)
+			notes, alias, err := memo.ListNotesWithOptions(ctx, in.Account, MemoListOptions{
+				Query:      in.Query,
+				Tag:        in.Tag,
+				FolderID:   in.FolderID,
+				IsArchived: in.IsArchived,
+				IsDeleted:  in.IsDeleted,
+				Limit:      in.Limit,
+			})
 			if err != nil {
 				return "", err
 			}
@@ -136,30 +149,52 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_update_note",
-		Description: "Update an existing MemoStack note by note_id (PUT /api/notes/:id). ALWAYS use this when editing/updating an existing note instead of memo_create_note.",
+		Description: "Update an existing MemoStack note by note_id (PUT /api/notes/:id), including title, content, tags, folder_id, color, pin, or archive state. ALWAYS use this when editing/updating/merging into an existing note instead of memo_create_note.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"note_id"},
 			"properties": map[string]any{
-				"account": map[string]any{"type": "string"},
-				"note_id": map[string]any{"type": "string"},
-				"title":   map[string]any{"type": "string"},
-				"content": map[string]any{"type": "string"},
-				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"account":      map[string]any{"type": "string"},
+				"note_id":      map[string]any{"type": "string"},
+				"title":        map[string]any{"type": "string"},
+				"content":      map[string]any{"type": "string"},
+				"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"folder_id":    map[string]any{"type": "string"},
+				"clear_folder": map[string]any{"type": "boolean"},
+				"color":        map[string]any{"type": "string"},
+				"clear_color":  map[string]any{"type": "boolean"},
+				"is_pinned":    map[string]any{"type": "boolean"},
+				"is_archived":  map[string]any{"type": "boolean"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
-				Account string   `json:"account"`
-				NoteID  string   `json:"note_id"`
-				Title   string   `json:"title"`
-				Content string   `json:"content"`
-				Tags    []string `json:"tags"`
+				Account     string   `json:"account"`
+				NoteID      string   `json:"note_id"`
+				Title       string   `json:"title"`
+				Content     string   `json:"content"`
+				Tags        []string `json:"tags"`
+				FolderID    string   `json:"folder_id"`
+				ClearFolder bool     `json:"clear_folder"`
+				Color       string   `json:"color"`
+				ClearColor  bool     `json:"clear_color"`
+				IsPinned    *bool    `json:"is_pinned"`
+				IsArchived  *bool    `json:"is_archived"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", fmt.Errorf("invalid arguments: %w", err)
 			}
-			note, alias, err := memo.UpdateNote(ctx, in.Account, in.NoteID, in.Title, in.Content, in.Tags)
+			note, alias, err := memo.UpdateNoteWithOptions(ctx, in.Account, in.NoteID, MemoNoteWriteOptions{
+				Title:       in.Title,
+				Content:     in.Content,
+				Tags:        in.Tags,
+				FolderID:    in.FolderID,
+				ClearFolder: in.ClearFolder,
+				Color:       in.Color,
+				ClearColor:  in.ClearColor,
+				IsPinned:    in.IsPinned,
+				IsArchived:  in.IsArchived,
+			})
 			if err != nil {
 				return "", err
 			}
@@ -169,7 +204,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_create_note",
-		Description: "Create a NEW MemoStack note. Automatically checks for related existing notes unless force_create=true; if related notes exist, returns status='needs_confirmation' instead of creating a duplicate. NEVER use this when asked to edit an existing note (use memo_update_note).",
+		Description: "Create a NEW MemoStack note. Automatically checks for related existing notes unless force_create=true; if related notes exist, returns status='needs_confirmation' instead of creating a duplicate. NEVER use this when asked to edit/merge an existing note (use memo_update_note).",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"title", "content"},
@@ -178,6 +213,8 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				"title":        map[string]any{"type": "string"},
 				"content":      map[string]any{"type": "string"},
 				"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"folder_id":    map[string]any{"type": "string"},
+				"color":        map[string]any{"type": "string"},
 				"force_create": map[string]any{"type": "boolean", "description": "Set true only after user explicitly chooses creating a new note over editing existing related notes."},
 			},
 		},
@@ -187,6 +224,8 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				Title       string   `json:"title"`
 				Content     string   `json:"content"`
 				Tags        []string `json:"tags"`
+				FolderID    string   `json:"folder_id"`
+				Color       string   `json:"color"`
 				ForceCreate bool     `json:"force_create"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
@@ -223,11 +262,226 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 					})
 				}
 			}
-			note, alias, err := memo.CreateNote(ctx, in.Account, in.Title, in.Content, in.Tags)
+			note, alias, err := memo.CreateNoteWithOptions(ctx, in.Account, MemoNoteWriteOptions{
+				Title:    in.Title,
+				Content:  in.Content,
+				Tags:     in.Tags,
+				FolderID: in.FolderID,
+				Color:    in.Color,
+			})
 			if err != nil {
 				return "", err
 			}
 			return marshalJSON(map[string]any{"account": alias, "created": true, "note": note})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_delete_note",
+		Description: "Soft-delete a MemoStack note to Trash (DELETE /api/notes/:id, recoverable via memo_restore_note). Refuses sensitive/credential notes unless allow_sensitive=true.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"note_id"},
+			"properties": map[string]any{
+				"account":         map[string]any{"type": "string"},
+				"note_id":         map[string]any{"type": "string"},
+				"allow_sensitive": map[string]any{"type": "boolean", "description": "Must be true to delete notes tagged or detected as containing secrets/credentials."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account        string `json:"account"`
+				NoteID         string `json:"note_id"`
+				AllowSensitive bool   `json:"allow_sensitive"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			note, alias, err := memo.DeleteNote(ctx, in.Account, in.NoteID, in.AllowSensitive)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{
+				"account":      alias,
+				"deleted":      true,
+				"soft_deleted": true,
+				"note_id":      note.ID,
+				"title":        note.Title,
+				"restore_hint": "Đã chuyển vào Thùng rác MemoStack; có thể khôi phục bằng memo_restore_note.",
+			})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_restore_note",
+		Description: "Restore a soft-deleted MemoStack note from Trash (PATCH /api/notes/:id/restore).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"note_id"},
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string"},
+				"note_id": map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string `json:"account"`
+				NoteID  string `json:"note_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			note, alias, err := memo.RestoreNote(ctx, in.Account, in.NoteID)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "restored": true, "note": note})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_move_notes",
+		Description: "Move one or more MemoStack notes into a folder (or clear folder when folder_id is empty) via PATCH /api/notes/move.",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"note_ids"},
+			"properties": map[string]any{
+				"account":   map[string]any{"type": "string"},
+				"note_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"folder_id": map[string]any{"type": "string", "description": "Target folder ID; omit or leave empty to unassign from folder."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account  string   `json:"account"`
+				NoteIDs  []string `json:"note_ids"`
+				FolderID string   `json:"folder_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			moved, alias, err := memo.MoveNotesToFolder(ctx, in.Account, in.NoteIDs, in.FolderID)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "moved_count": moved, "folder_id": strings.TrimSpace(in.FolderID)})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_list_folders",
+		Description: "List MemoStack folders/categories with ID, name, hex color, icon, and note count (GET /api/folders).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string `json:"account"`
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
+			folders, alias, err := memo.ListFolders(ctx, in.Account)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "count": len(folders), "folders": folders})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_create_folder",
+		Description: "Create a MemoStack folder/category (POST /api/folders).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"name"},
+			"properties": map[string]any{
+				"account": map[string]any{"type": "string"},
+				"name":    map[string]any{"type": "string"},
+				"color":   map[string]any{"type": "string", "description": "Optional hex color #RRGGBB."},
+				"icon":    map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account string `json:"account"`
+				Name    string `json:"name"`
+				Color   string `json:"color"`
+				Icon    string `json:"icon"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			folder, alias, err := memo.CreateFolder(ctx, in.Account, in.Name, in.Color, in.Icon)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "created": true, "folder": folder})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_update_folder",
+		Description: "Rename or change hex color/icon of an existing MemoStack folder (PUT /api/folders/:id).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"folder_id"},
+			"properties": map[string]any{
+				"account":   map[string]any{"type": "string"},
+				"folder_id": map[string]any{"type": "string"},
+				"name":      map[string]any{"type": "string"},
+				"color":     map[string]any{"type": "string", "description": "Optional hex color #RRGGBB."},
+				"icon":      map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account  string `json:"account"`
+				FolderID string `json:"folder_id"`
+				Name     string `json:"name"`
+				Color    string `json:"color"`
+				Icon     string `json:"icon"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			folder, alias, err := memo.UpdateFolder(ctx, in.Account, in.FolderID, in.Name, in.Color, in.Icon)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "updated": true, "folder": folder})
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_delete_folder",
+		Description: "Delete a MemoStack folder (DELETE /api/folders/:id; notes inside remain intact without folder).",
+		InputSchema: map[string]any{
+			"type":     "object",
+			"required": []string{"folder_id"},
+			"properties": map[string]any{
+				"account":   map[string]any{"type": "string"},
+				"folder_id": map[string]any{"type": "string"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account  string `json:"account"`
+				FolderID string `json:"folder_id"`
+			}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			alias, err := memo.DeleteFolder(ctx, in.Account, in.FolderID)
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "deleted": true, "folder_id": strings.TrimSpace(in.FolderID)})
 		},
 	})
 
@@ -488,6 +742,8 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			return string(data), nil
 		},
 	})
+
+	registerWaveLinkAdminTools(srv, wl)
 
 	// --- NodePilot + VPS Control (6 tools) ---
 	srv.Register(mcpproto.Tool{

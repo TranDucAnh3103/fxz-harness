@@ -442,7 +442,7 @@ func isLikelyMutatingToolName(name string) bool {
 		"update", "set_", "import", "sync", "oauth", "send", "reset", "change",
 		"watch", "unwatch", "save", "learn", "log_", "forget", "reclassify",
 		"verify", "lock", "request", "archive", "move", "pin", "restore",
-		"rename", "ban", "unban", "refund", "confirm", "cancel", "broadcast", "clear",
+		"rename", "ban", "unban", "refund", "confirm", "cancel", "broadcast", "clear", "bulk",
 	} {
 		if strings.Contains(lower, kw) {
 			return true
