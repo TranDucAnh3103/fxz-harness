@@ -21,24 +21,23 @@ const NodePilotFrontendURL = "https://node-pilot-frm5.vercel.app"
 
 var (
 	allowedSystemdServices = map[string]bool{
-		"mysql":            true,
-		"hscc-api":         true,
-		"tunnel-wavelink":  true,
-		"tunnel-memostack": true,
-		"tunnel-nodepilot": true,
-		"docker":           true,
-		"nginx":            true,
-		"9router":          true,
-		"webhook-bridge":   true,
+		"mysql":                  true,
+		"hscc-api":               true,
+		"cloudflared-homeserver": true,
+		"docker":                 true,
+		"nginx":                  true,
+		"9router":                true,
+		"webhook-bridge":         true,
 	}
 	criticalStopServices = map[string]bool{
-		"docker":         true,
-		"nginx":          true,
-		"9router":        true,
-		"webhook-bridge": true,
-		"hscc-api":       true,
-		"mysql":          true,
-		"picoclaw":       true,
+		"docker":                 true,
+		"nginx":                  true,
+		"9router":                true,
+		"webhook-bridge":         true,
+		"hscc-api":               true,
+		"mysql":                  true,
+		"picoclaw":               true,
+		"cloudflared-homeserver": true,
 	}
 	allowedDockerContainers = map[string]bool{
 		"wavelink-backend":     true,
@@ -77,7 +76,7 @@ func NewNodePilotClient(v *vault.Vault, st *store.Store, hsccDBPath, ownerUserID
 
 // Overview returns live NodePilot targets, systemd states, Docker containers, images, and tunnel URLs.
 func (c *NodePilotClient) Overview(ctx context.Context) (map[string]any, error) {
-	services := []string{"9router", "picoclaw", "webhook-bridge", "mysql", "docker", "hscc-api", "tunnel-wavelink", "tunnel-memostack", "tunnel-nodepilot"}
+	services := []string{"9router", "picoclaw", "webhook-bridge", "mysql", "docker", "hscc-api", "cloudflared-homeserver"}
 	svcStates := systemctlIsActiveBatch(ctx, services)
 
 	var containers, images []string
@@ -118,22 +117,14 @@ func (c *NodePilotClient) Overview(ctx context.Context) (map[string]any, error) 
 	}, nil
 }
 
-// ReadAllTunnelURLs parses the latest trycloudflare URL from the 3 known project logs.
+// ReadAllTunnelURLs returns the permanent Cloudflare Named Tunnel domains on homeserver310306.
 func ReadAllTunnelURLs() map[string]string {
-	paths := map[string]string{
-		"wavelink":  "/home/stephen/quick-tunnel.log",
-		"memostack": "/home/stephen/memostack/quick-tunnel.log",
-		"nodepilot": "/home/stephen/nodepilot/quick-tunnel.log",
+	return map[string]string{
+		"wavelink":  "https://api-wavelink.stephen.id.vn",
+		"memostack": "https://api-memostack.stephen.id.vn",
+		"nodepilot": "https://nodepilot.stephen.id.vn",
+		"9router":   "https://9router.stephen.id.vn",
 	}
-	out := make(map[string]string, len(paths))
-	for name, p := range paths {
-		if u := readLastTunnelURL(p); u != "" {
-			out[name] = u
-		} else {
-			out[name] = "unavailable"
-		}
-	}
-	return out
 }
 
 func readLastTunnelURL(path string) string {
@@ -346,7 +337,7 @@ func (c *NodePilotClient) ControlStack(ctx context.Context, userID, pin, stack, 
 		}
 		run("hscc-api "+action, "sudo", "-n", "/usr/bin/systemctl", action, "hscc-api")
 	case "tunnels":
-		run("restart-tunnel.sh", "/home/stephen/restart-tunnel.sh")
+		run("cloudflared-homeserver restart (locked *.stephen.id.vn domains)", "sudo", "-n", "/usr/bin/systemctl", "restart", "cloudflared-homeserver")
 	case "all":
 		run("docker.service start", "sudo", "-n", "/usr/bin/systemctl", "start", "docker")
 		run("mysql.service start", "sudo", "-n", "/usr/bin/systemctl", "start", "mysql")
@@ -357,7 +348,7 @@ func (c *NodePilotClient) ControlStack(ctx context.Context, userID, pin, stack, 
 		} else {
 			logLines = append(logLines, "[OK] wavelink-backend start")
 		}
-		run("tunnels start", "sudo", "-n", "/usr/bin/systemctl", "start", "tunnel-wavelink", "tunnel-memostack", "tunnel-nodepilot")
+		run("tunnels start", "sudo", "-n", "/usr/bin/systemctl", "start", "cloudflared-homeserver")
 		time.Sleep(3 * time.Second)
 	default:
 		return nil, fmt.Errorf("stack không hợp lệ (chọn: memostack, wavelink, nodepilot, tunnels, all)")

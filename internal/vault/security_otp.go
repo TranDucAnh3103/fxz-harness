@@ -15,6 +15,7 @@ import (
 const (
 	otpTTL              = 5 * time.Minute
 	otpMaxAttempts      = 3
+	otpLockDuration     = 15 * time.Minute
 	sensitiveWindowTTL  = 5 * time.Minute
 	otpVerifiedGrantTTL = 10 * time.Minute
 )
@@ -23,7 +24,7 @@ var (
 	ErrOTPNotFound   = errors.New("không có mã OTP đang hiệu lực; hãy yêu cầu gửi mã OTP mới về Gmail")
 	ErrOTPExpired    = errors.New("mã OTP đã hết hạn (5 phút); hãy yêu cầu mã mới")
 	ErrOTPWrong      = errors.New("mã OTP không chính xác")
-	ErrOTPLocked     = errors.New("nhập sai OTP quá 3 lần; mã đã bị hủy để bảo mật")
+	ErrOTPLocked     = errors.New("nhập sai OTP quá 3 lần; chức năng OTP bị khóa 15 phút để bảo mật")
 	ErrSensitiveAuth = errors.New("thao tác VPS quan trọng (tắt/xóa/thay đổi hệ thống) BẮT BUỘC xác thực mã PIN 6 số NodePilot gần đây (hiệu lực 5 phút)")
 )
 
@@ -216,6 +217,13 @@ func (v *Vault) CreateOTPChallenge(purpose, detail, sentToEmail string) (challen
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
+	now := v.nowFunc().UTC()
+	if p.OTPLockedUntil != "" {
+		if lu, e := time.Parse(time.RFC3339, p.OTPLockedUntil); e == nil && now.Before(lu) {
+			return "", "", time.Time{}, fmt.Errorf("%w (thử lại sau %s)", ErrOTPLocked, lu.Sub(now).Round(time.Second))
+		}
+		p.OTPLockedUntil = ""
+	}
 	code, err := randomSixDigitCode()
 	if err != nil {
 		return "", "", time.Time{}, err
@@ -224,7 +232,6 @@ func (v *Vault) CreateOTPChallenge(purpose, detail, sentToEmail string) (challen
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
-	now := v.nowFunc().UTC()
 	exp := now.Add(otpTTL)
 	if p.OTPChallenges == nil {
 		p.OTPChallenges = make(map[string]OTPChallenge)
@@ -250,6 +257,12 @@ func (v *Vault) CreateOTPChallenge(purpose, detail, sentToEmail string) (challen
 
 // verifyOTPLocked verifies an unconsumed OTP inside an already-locked vault payload.
 func (v *Vault) verifyOTPLocked(p *vaultPayload, key []byte, challengeID, purpose, rawCode string, now time.Time) (OTPChallenge, bool, error) {
+	if p.OTPLockedUntil != "" {
+		if lu, err := time.Parse(time.RFC3339, p.OTPLockedUntil); err == nil && now.Before(lu) {
+			return OTPChallenge{}, false, fmt.Errorf("%w (thử lại sau %s)", ErrOTPLocked, lu.Sub(now).Round(time.Second))
+		}
+		p.OTPLockedUntil = ""
+	}
 	code := NormalizeSpokenDigits(rawCode)
 	if !isSixDigitPIN(code) {
 		return OTPChallenge{}, false, ErrOTPWrong
@@ -294,12 +307,14 @@ func (v *Vault) verifyOTPLocked(p *vaultPayload, key []byte, challengeID, purpos
 		ch.Attempts++
 		if ch.Attempts >= otpMaxAttempts {
 			delete(p.OTPChallenges, targetKey)
-			return OTPChallenge{}, true, ErrOTPLocked
+			p.OTPLockedUntil = now.Add(otpLockDuration).Format(time.RFC3339)
+			return OTPChallenge{}, true, fmt.Errorf("%w (thử lại sau %s)", ErrOTPLocked, otpLockDuration)
 		}
 		p.OTPChallenges[targetKey] = ch
 		return OTPChallenge{}, true, fmt.Errorf("%w (còn %d lần thử)", ErrOTPWrong, otpMaxAttempts-ch.Attempts)
 	}
 
+	p.OTPLockedUntil = ""
 	ch.VerifiedAt = now.Format(time.RFC3339)
 	ch.GrantUntil = now.Add(otpVerifiedGrantTTL).Format(time.RFC3339)
 	p.OTPChallenges[targetKey] = ch
@@ -455,6 +470,14 @@ func (v *Vault) SecuritySummary() (map[string]any, error) {
 			activeOTPs++
 		}
 	}
+	otpLocked := false
+	otpLockedUntil := ""
+	if p.OTPLockedUntil != "" {
+		if lu, e := time.Parse(time.RFC3339, p.OTPLockedUntil); e == nil && now.Before(lu) {
+			otpLocked = true
+			otpLockedUntil = lu.Local().Format(time.RFC3339)
+		}
+	}
 	gmailLinked := p.GoogleWorkspace != nil && p.GoogleWorkspace.RefreshToken != ""
 	gmailEmail := ""
 	if gmailLinked {
@@ -465,6 +488,8 @@ func (v *Vault) SecuritySummary() (map[string]any, error) {
 		"sensitive_window_active":  freshActive,
 		"sensitive_window_until":   freshUntil,
 		"active_otp_challenges":    activeOTPs,
+		"otp_locked":               otpLocked,
+		"otp_locked_until":         otpLockedUntil,
 		"gmail_otp_linked":         gmailLinked,
 		"gmail_otp_email_masked":   gmailEmail,
 		"vault_encryption":         "AES-256-GCM",

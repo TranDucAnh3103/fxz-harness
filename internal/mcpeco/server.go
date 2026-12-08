@@ -919,13 +919,13 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(CompactQuotaSummary(items, NineRouterTailscaleURL))
+			return marshalJSON(CompactQuotaSummary(items, NineRouterPublicURL))
 		},
 	})
 
 	srv.Register(mcpproto.Tool{
 		Name:        "router_list_providers",
-		Description: "List 9Router-Go provider connections & Tailscale dashboard URL.",
+		Description: "List 9Router-Go provider connections & public dashboard URL (https://9router.stephen.id.vn).",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			conns, err := nr.ListConnections(ctx)
@@ -935,7 +935,8 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			return marshalJSON(map[string]any{
 				"count":         len(conns),
 				"connections":   conns,
-				"dashboard_url": NineRouterTailscaleURL,
+				"dashboard_url": NineRouterPublicURL,
+				"tailscale_url": NineRouterTailscaleURL,
 			})
 		},
 	})

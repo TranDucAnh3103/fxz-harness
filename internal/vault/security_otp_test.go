@@ -51,11 +51,14 @@ func TestOTPChallengeLockoutResetAndChangePIN(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cur := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	v.nowFunc = func() time.Time { return cur }
+
 	if err := v.SetRootPIN("", "111222", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. Lockout after 3 wrong attempts
+	// 1. Lockout for 15 minutes after 3 wrong attempts
 	id, code, _, err := v.CreateOTPChallenge("reset_pin", "quên PIN", "user@example.com")
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +74,18 @@ func TestOTPChallengeLockoutResetAndChangePIN(t *testing.T) {
 	if _, err := v.VerifyOTPChallenge(id, "reset_pin", "000000"); !errors.Is(err, ErrOTPLocked) {
 		t.Fatalf("3rd attempt: expected ErrOTPLocked, got %v", err)
 	}
+
+	// Still locked 5 minutes later (both CreateOTPChallenge and VerifyOTPChallenge blocked)
+	cur = cur.Add(5 * time.Minute)
+	if _, _, _, err := v.CreateOTPChallenge("reset_pin", "retry too early", "user@example.com"); !errors.Is(err, ErrOTPLocked) {
+		t.Fatalf("create during 15m lockout: expected ErrOTPLocked, got %v", err)
+	}
+	if _, err := v.VerifyOTPChallenge(id, "reset_pin", code); !errors.Is(err, ErrOTPLocked) {
+		t.Fatalf("verify during 15m lockout: expected ErrOTPLocked, got %v", err)
+	}
+
+	// Advance past 15 minutes (+11m = 16m total) -> unlocked
+	cur = cur.Add(11 * time.Minute)
 
 	// 2. Valid reset_pin OTP replaces PIN
 	_, code2, _, err := v.CreateOTPChallenge("reset_pin", "reset", "user@example.com")

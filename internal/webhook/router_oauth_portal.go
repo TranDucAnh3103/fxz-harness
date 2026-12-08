@@ -228,14 +228,14 @@ func (lp *LinkPortal) handleGetRouterOAuth(w http.ResponseWriter, r *http.Reques
     <button type="submit">Hoàn tất & Lưu vào 9Router-Go</button>
   </form>
 </div>
-<p id="status" style="color:#94a3b8;font-size:12px">Hoặc mở trực tiếp Dashboard 9Router-Go qua Tailscale: <a href="%s" target="_blank" style="color:#38bdf8">%s</a></p>
+<p id="status" style="color:#94a3b8;font-size:12px">Hoặc mở trực tiếp Dashboard 9Router-Go: <a href="%s" target="_blank" style="color:#38bdf8">%s</a></p>
 <script>setInterval(async()=>{try{const r=await fetch('/link/9router/status?sid=%s');const d=await r.json();if(d.completed){location.reload();}}catch(e){}},3500);</script>`,
 			html.EscapeString(entry.Provider),
 			html.EscapeString(entry.AuthURL),
 			html.EscapeString(entry.Provider),
 			html.EscapeString(sid),
-			html.EscapeString(mcpeco.NineRouterTailscaleURL),
-			html.EscapeString(mcpeco.NineRouterTailscaleURL),
+			html.EscapeString(mcpeco.NineRouterPublicURL),
+			html.EscapeString(mcpeco.NineRouterPublicURL),
 			html.EscapeString(sid),
 		)
 	}

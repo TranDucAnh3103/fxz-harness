@@ -19,13 +19,13 @@ type TunnelReport struct {
 	CheckedAt string            `json:"checked_at"`
 }
 
-// DefaultTunnelPaths matches homeserver310306 tunnel log locations.
+// DefaultTunnelPaths returns permanent Cloudflare Named Tunnel domains on homeserver310306.
 func DefaultTunnelPaths() map[string]string {
 	return map[string]string{
-		"wavelink":  "/home/stephen/quick-tunnel.log",
-		"memostack": "/home/stephen/memostack/quick-tunnel.log",
-		"nodepilot": "/home/stephen/nodepilot/quick-tunnel.log",
-		"harness":   "/home/stephen/harness-agent-tunnel.log",
+		"wavelink":  "https://api-wavelink.stephen.id.vn",
+		"memostack": "https://api-memostack.stephen.id.vn",
+		"nodepilot": "https://nodepilot.stephen.id.vn",
+		"9router":   "https://9router.stephen.id.vn",
 	}
 }
 
@@ -47,7 +47,8 @@ func ParseTunnelLogEnv(raw string) map[string]string {
 	return out
 }
 
-// ReadTunnelURLs extracts the latest trycloudflare.com URL from each configured log file.
+// ReadTunnelURLs resolves configured tunnel endpoints: direct http(s) Named Tunnel domains
+// are returned directly, while log file paths fall back to tail-parsing trycloudflare.com URLs.
 func ReadTunnelURLs(paths map[string]string) TunnelReport {
 	rep := TunnelReport{
 		Tunnels:   make(map[string]string, len(paths)),
@@ -56,7 +57,12 @@ func ReadTunnelURLs(paths map[string]string) TunnelReport {
 	errs := make(map[string]string)
 
 	for name, path := range paths {
-		data, err := readTailBytes(path, maxTunnelLogTailBytes)
+		trimmed := strings.TrimSpace(path)
+		if strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "http://") {
+			rep.Tunnels[name] = trimmed
+			continue
+		}
+		data, err := readTailBytes(trimmed, maxTunnelLogTailBytes)
 		if err != nil {
 			errs[name] = err.Error()
 			continue

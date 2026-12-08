@@ -18,6 +18,7 @@ import (
 )
 
 const NineRouterTailscaleURL = "http://100.123.94.61:20128"
+const NineRouterPublicURL = "https://9router.stephen.id.vn"
 
 // NineRouterConnection is a sanitized summary of a configured 9router-go connection.
 type NineRouterConnection struct {
@@ -222,7 +223,7 @@ func (c *NineRouterClient) StartOAuth(ctx context.Context, provider string) (Nin
 	out := NineRouterOAuthStart{
 		Provider:     p,
 		RedirectURI:  redirectURI,
-		DashboardURL: NineRouterTailscaleURL,
+		DashboardURL: NineRouterPublicURL,
 	}
 
 	switch p {
