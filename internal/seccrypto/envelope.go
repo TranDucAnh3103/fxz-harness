@@ -44,6 +44,21 @@ func NewReplayGuard() *ReplayGuard {
 	return &ReplayGuard{seen: make(map[string]int64)}
 }
 
+const maxReplayGuardEntries = 4096
+
+func (g *ReplayGuard) isSeen(nonceB64 string, now int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cutoff := now - maxClockSkewSec*2
+	for k, ts := range g.seen {
+		if ts < cutoff {
+			delete(g.seen, k)
+		}
+	}
+	_, exists := g.seen[nonceB64]
+	return exists
+}
+
 func (g *ReplayGuard) CheckAndRecord(nonceB64 string, now int64) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -55,6 +70,19 @@ func (g *ReplayGuard) CheckAndRecord(nonceB64 string, now int64) bool {
 	}
 	if _, exists := g.seen[nonceB64]; exists {
 		return false
+	}
+	if len(g.seen) >= maxReplayGuardEntries {
+		var oldestKey string
+		var oldestTS int64
+		for k, ts := range g.seen {
+			if oldestKey == "" || ts < oldestTS {
+				oldestKey = k
+				oldestTS = ts
+			}
+		}
+		if oldestKey != "" {
+			delete(g.seen, oldestKey)
+		}
 	}
 	g.seen[nonceB64] = now
 	return true
@@ -136,7 +164,7 @@ func Open(key, envelopeJSON []byte, guard *ReplayGuard) ([]byte, error) {
 	if math.Abs(float64(now-env.TS)) > maxClockSkewSec {
 		return nil, errors.New("encrypted envelope expired or clock skew too large")
 	}
-	if guard != nil && !guard.CheckAndRecord(env.Nonce, now) {
+	if guard != nil && guard.isSeen(env.Nonce, now) {
 		return nil, errors.New("replayed encrypted envelope rejected")
 	}
 	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
@@ -162,6 +190,9 @@ func Open(key, envelopeJSON []byte, guard *ReplayGuard) ([]byte, error) {
 	plain, err := gcm.Open(nil, nonce, ct, aad)
 	if err != nil {
 		return nil, errors.New("encrypted envelope authentication failed")
+	}
+	if guard != nil && !guard.CheckAndRecord(env.Nonce, now) {
+		return nil, errors.New("replayed encrypted envelope rejected")
 	}
 	return plain, nil
 }

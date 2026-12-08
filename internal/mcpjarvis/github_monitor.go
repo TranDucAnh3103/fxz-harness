@@ -185,7 +185,21 @@ func (g *GitHubExtClient) ReadFile(ctx context.Context, repo, filePath, ref stri
 	if filePath == "" {
 		return nil, errors.New("path là bắt buộc")
 	}
-	apiPath := fmt.Sprintf("/repos/%s/contents/%s", r, filePath)
+	parts := strings.Split(filePath, "/")
+	escapedParts := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return nil, errors.New("path không được chứa '..'")
+		}
+		escapedParts = append(escapedParts, url.PathEscape(seg))
+	}
+	if len(escapedParts) == 0 {
+		return nil, errors.New("path không hợp lệ")
+	}
+	apiPath := fmt.Sprintf("/repos/%s/contents/%s", r, strings.Join(escapedParts, "/"))
 	if strings.TrimSpace(ref) != "" {
 		apiPath += "?ref=" + url.QueryEscape(strings.TrimSpace(ref))
 	}
@@ -261,10 +275,13 @@ func ReadRSSFeed(ctx context.Context, feedURL string, limit int) (map[string]any
 	if feedURL == "" {
 		return nil, errors.New("url RSS/Atom là bắt buộc")
 	}
+	if err := validatePublicHTTPURL(feedURL); err != nil {
+		return nil, err
+	}
 	if limit <= 0 || limit > 20 {
 		limit = 8
 	}
-	hc := &http.Client{Timeout: 15 * time.Second}
+	hc := newPublicSafeHTTPClient(15 * time.Second)
 	rawStr, err := fetchURLText(ctx, hc, feedURL, "application/rss+xml,application/atom+xml,application/xml,text/xml")
 	if err != nil {
 		return nil, err

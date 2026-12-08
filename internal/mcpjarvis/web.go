@@ -92,8 +92,19 @@ func WebSearch(ctx context.Context, query string, maxResults int) ([]SearchHit, 
 	return hits, nil
 }
 
+func newPublicSafeHTTPClient(timeout time.Duration) *http.Client {
+	hc := httputil.NewLowMemClient(timeout)
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("stopped after 5 redirects")
+		}
+		return validatePublicHTTPURL(req.URL.String())
+	}
+	return hc
+}
+
 func WebFetch(ctx context.Context, rawURL string, maxChars int) (map[string]any, error) {
-	return webFetchWithClient(ctx, rawURL, maxChars, httputil.NewLowMemClient(20*time.Second), true, true)
+	return webFetchWithClient(ctx, rawURL, maxChars, newPublicSafeHTTPClient(20*time.Second), true, true)
 }
 
 func webFetchWithClient(ctx context.Context, rawURL string, maxChars int, hc *http.Client, useJina, enforcePublicURL bool) (map[string]any, error) {
@@ -168,11 +179,12 @@ func validatePublicHTTPURL(rawURL string) error {
 		return nil
 	}
 	ips, err := net.LookupIP(host)
-	if err == nil {
-		for _, ip := range ips {
-			if isBlockedIP(ip) {
-				return fmt.Errorf("blocked host %q resolving to private/loopback IP %s", host, ip.String())
-			}
+	if err != nil {
+		return fmt.Errorf("dns lookup failed for %q: %w", host, err)
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return fmt.Errorf("blocked host %q resolving to private/loopback IP %s", host, ip.String())
 		}
 	}
 	return nil

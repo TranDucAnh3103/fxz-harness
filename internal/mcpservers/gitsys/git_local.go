@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpproto"
+	"github.com/tranducanh3103/harness-agent/internal/pkg/textutil"
 )
 
 // DefaultGitLocalDirs lists the allowlisted local repository roots on homeserver310306.
@@ -348,7 +349,7 @@ func (c *LocalGitClient) LocalGitDiff(ctx context.Context, repo string, cached b
 	}
 	truncated := false
 	if len(out) > maxBytes {
-		out = out[:maxBytes] + "\n...[diff truncated]"
+		out = textutil.TruncateUTF8(out, maxBytes)
 		truncated = true
 	}
 	return map[string]any{

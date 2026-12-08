@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -74,7 +75,11 @@ func (s *Server) withInternalAuth(next http.HandlerFunc) http.HandlerFunc {
 		encHeader := strings.TrimSpace(r.Header.Get(seccrypto.HeaderEncrypted))
 		isEnc := strings.EqualFold(encHeader, seccrypto.HeaderValueAESV1)
 		requireEnc := strings.EqualFold(strings.TrimSpace(os.Getenv("FXZ_IPC_REQUIRE_ENC")), "true")
-		if len(s.ipcKey) == 32 && requireEnc && !isEnc {
+		if requireEnc && len(s.ipcKey) != 32 {
+			writeJSONError(w, http.StatusServiceUnavailable, "IPC encryption required but key not initialized")
+			return
+		}
+		if requireEnc && !isEnc {
 			writeJSONError(w, http.StatusForbidden, "plaintext internal IPC rejected; AES-256-GCM encrypted envelope required")
 			return
 		}
@@ -193,6 +198,10 @@ func (s *Server) handleVaultMemoConnect(w http.ResponseWriter, r *http.Request) 
 	if in.BaseURL == "" {
 		in.BaseURL = "http://127.0.0.1:8088"
 	}
+	if err := validateLocalServiceURL(in.BaseURL); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if strings.TrimSpace(in.Alias) == "" {
 		in.Alias = strings.TrimSpace(in.Email)
 	}
@@ -263,6 +272,10 @@ func (s *Server) handleVaultWaveLinkConnect(w http.ResponseWriter, r *http.Reque
 	}
 	if in.BaseURL == "" {
 		in.BaseURL = "http://127.0.0.1:8080"
+	}
+	if err := validateLocalServiceURL(in.BaseURL); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	wl := mcpeco.NewWaveLinkClient(s.vault)
 	if _, err := wl.Authenticate(r.Context(), in.BaseURL, in.Username, in.Password); err != nil {
@@ -346,6 +359,8 @@ func (s *Server) handleVaultYouTubeOAuthFinish(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleInternalYouTubeSync(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(180 * time.Second))
 	yt := mcpeco.NewYouTubeClient(s.vault)
 	wl := mcpeco.NewWaveLinkClient(s.vault)
 	report, err := mcpeco.SyncYouTubePlaylistsDetailed(r.Context(), s.store, yt, wl, "", 15)
@@ -376,4 +391,23 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+}
+
+func validateLocalServiceURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("base_url không hợp lệ: %w", err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("base_url chỉ hỗ trợ http/https")
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("FXZ_ALLOW_REMOTE_SERVICE_URL")), "true") {
+		return nil
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+		return fmt.Errorf("base_url %q bị từ chối (chỉ cho phép loopback local service trừ khi bật FXZ_ALLOW_REMOTE_SERVICE_URL=true)", host)
+	}
+	return nil
 }

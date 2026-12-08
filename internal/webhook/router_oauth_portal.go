@@ -119,7 +119,12 @@ func (lp *LinkPortal) pollRouterOAuthBackground(sid string, intervalSec int) {
 	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
 	defer ticker.Stop()
 
-	for range ticker.C {
+	for {
+		select {
+		case <-lp.stopCh:
+			return
+		case <-ticker.C:
+		}
 		entry, ok := lp.lookupRouterOAuth(sid)
 		if !ok || entry.Completed {
 			return
@@ -201,7 +206,7 @@ func (lp *LinkPortal) handleGetRouterOAuth(w http.ResponseWriter, r *http.Reques
 </div>
 <p><a href="%s" target="_blank" rel="noopener" style="display:block;text-align:center;padding:12px 16px;border-radius:10px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600">Mở trang đăng nhập %s</a></p>
 <p id="status" style="margin-top:14px;color:#94a3b8;font-size:13px">Đang tự động kiểm tra trạng thái đăng nhập...</p>
-<script>setInterval(async()=>{try{const r=await fetch('/link/9router/status?sid=%s');const d=await r.json();if(d.completed){document.getElementById('status').innerHTML='<strong style="color:#34d399">'+d.message+'</strong>';}}catch(e){}},3000);</script>`,
+<script>setInterval(async()=>{try{const r=await fetch('/link/9router/status?sid=%s');const d=await r.json();if(d.completed){const st=document.getElementById('status');const el=document.createElement('strong');el.style.color='#34d399';el.textContent=d.message||'';st.replaceChildren(el);}}catch(e){}},3000);</script>`,
 			html.EscapeString(entry.Provider),
 			html.EscapeString(entry.UserCode),
 			html.EscapeString(entry.AuthURL),
@@ -296,8 +301,13 @@ func (s *Server) handleVaultRouterOAuthStart(w http.ResponseWriter, r *http.Requ
 	}
 	var sid, portalURL string
 	if s.linkPortal != nil {
-		sid, portalURL, _ = s.linkPortal.CreateRouterOAuthSession(info, in.ChannelID)
-		info.PortalURL = portalURL
+		var sessErr error
+		sid, portalURL, sessErr = s.linkPortal.CreateRouterOAuthSession(info, in.ChannelID)
+		if sessErr != nil {
+			s.logger.Warn("create 9router oauth session failed", "error", sessErr)
+		} else {
+			info.PortalURL = portalURL
+		}
 	}
 	var msg string
 	if info.FlowType == "device" {
@@ -532,15 +542,16 @@ func (s *Server) exchangeGoogleWorkspaceCode(ctx context.Context, clientID, clie
 	}
 	email := "Google Account"
 	if tokResp.AccessToken != "" {
-		uReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil)
-		uReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
-		if uResp, err := hc.Do(uReq); err == nil {
-			defer func() { _ = uResp.Body.Close() }()
-			var ui struct {
-				Email string `json:"email"`
-			}
-			if json.NewDecoder(uResp.Body).Decode(&ui) == nil && ui.Email != "" {
-				email = ui.Email
+		if uReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/oauth2/v2/userinfo", nil); reqErr == nil {
+			uReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+			if uResp, err := hc.Do(uReq); err == nil {
+				defer func() { _ = uResp.Body.Close() }()
+				var ui struct {
+					Email string `json:"email"`
+				}
+				if json.NewDecoder(uResp.Body).Decode(&ui) == nil && ui.Email != "" {
+					email = ui.Email
+				}
 			}
 		}
 	}

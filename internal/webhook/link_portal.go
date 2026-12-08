@@ -46,6 +46,8 @@ type LinkPortal struct {
 	pending      map[string]pendingMemoLink
 	routerOAuths map[string]*pendingRouterOAuth
 	server       *Server
+	stopCh       chan struct{}
+	stopOnce     sync.Once
 }
 
 // NewLinkPortal constructs a LinkPortal attached to Server.
@@ -54,7 +56,18 @@ func NewLinkPortal(s *Server) *LinkPortal {
 		pending:      make(map[string]pendingMemoLink),
 		routerOAuths: make(map[string]*pendingRouterOAuth),
 		server:       s,
+		stopCh:       make(chan struct{}),
 	}
+}
+
+// Stop signals background portal pollers to exit cleanly.
+func (lp *LinkPortal) Stop() {
+	if lp == nil {
+		return
+	}
+	lp.stopOnce.Do(func() {
+		close(lp.stopCh)
+	})
 }
 
 // CreateMemoLink registers a 10-minute single-use linking token and returns it.

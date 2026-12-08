@@ -221,6 +221,16 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 		go func(r rpcRequest) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer func() {
+				if rec := recover(); rec != nil {
+					s.logger.Error("panic in mcp tool worker", "method", r.Method, "panic", rec)
+					_ = s.writeResponse(w, rpcResponse{
+						JSONRPC: "2.0",
+						ID:      r.ID,
+						Error:   &rpcError{Code: -32603, Message: fmt.Sprintf("internal tool panic: %v", rec)},
+					})
+				}
+			}()
 			resp := s.handleToolCall(ctx, r)
 			if err := s.writeResponse(w, resp); err != nil {
 				recordWriteErr(err)
@@ -430,6 +440,9 @@ func isLikelyMutatingToolName(name string) bool {
 	for _, kw := range []string{
 		"control", "manage", "exec", "write", "create", "delete", "remove",
 		"update", "set_", "import", "sync", "oauth", "send", "reset", "change",
+		"watch", "unwatch", "save", "learn", "log_", "forget", "reclassify",
+		"verify", "lock", "request", "archive", "move", "pin", "restore",
+		"rename", "ban", "unban", "refund", "confirm", "cancel", "broadcast", "clear",
 	} {
 		if strings.Contains(lower, kw) {
 			return true

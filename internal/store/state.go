@@ -73,6 +73,10 @@ func (s *Store) WatchRepo(ctx context.Context, rawRepo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var existing string
+	if err := s.db.QueryRowContext(ctx, `SELECT repo FROM watched_repos WHERE LOWER(repo) = LOWER(?) LIMIT 1`, repo).Scan(&existing); err == nil && existing != "" {
+		return existing, nil
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO watched_repos(repo) VALUES (?)`, repo); err != nil {
 		return "", fmt.Errorf("watch repo: %w", err)
 	}
@@ -120,6 +124,10 @@ func (s *Store) WatchPR(ctx context.Context, rawRepo string, prNumber int) (stri
 	repo, err := NormalizeGitHubRepo(rawRepo)
 	if err != nil {
 		return "", err
+	}
+	var existing string
+	if err := s.db.QueryRowContext(ctx, `SELECT repo FROM watched_prs WHERE LOWER(repo) = LOWER(?) AND pr_number = ? LIMIT 1`, repo, prNumber).Scan(&existing); err == nil && existing != "" {
+		return existing, nil
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO watched_prs(repo, pr_number) VALUES (?, ?)`, repo, prNumber); err != nil {
 		return "", fmt.Errorf("watch pr: %w", err)

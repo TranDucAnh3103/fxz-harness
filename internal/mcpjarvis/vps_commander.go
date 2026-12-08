@@ -198,6 +198,7 @@ func IsForbiddenSecretPath(path string) bool {
 	base := filepath.Base(p)
 	if strings.HasSuffix(base, ".env") || strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".enc") ||
 		strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".p12") ||
+		strings.HasSuffix(base, ".db") || strings.HasSuffix(base, ".db-wal") || strings.HasSuffix(base, ".db-shm") ||
 		base == "reset_key.txt" || base == "id_ed25519" || base == "id_rsa" || base == "authorized_keys" {
 		return true
 	}
@@ -207,9 +208,26 @@ func IsForbiddenSecretPath(path string) bool {
 // ReferencesSecretPath reports whether a shell command attempts to inspect secret/credential paths or dump env.
 func ReferencesSecretPath(cmd string) bool {
 	s := strings.TrimSpace(cmd)
+	stripped := strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(s)
 	for _, re := range secretCmdPatterns {
-		if re.MatchString(s) {
+		if re.MatchString(s) || re.MatchString(stripped) {
 			return true
+		}
+	}
+	// Catch glob obfuscations like /opt/harness-agent/secret?/master.k* or ~/.ssh/id_*
+	globSensitiveHints := []string{
+		"secret", "master", "vault", "reset_key", "ipc.key", ".env",
+		"/opt/harness-agent/", "/etc/shadow", "/etc/gshadow", "/etc/sudoers",
+		"/.ssh/", "/.config/gh/", "id_ed25519", "id_rsa", "authorized_keys",
+	}
+	for _, tok := range strings.Fields(strings.ToLower(stripped)) {
+		if !strings.ContainsAny(tok, "*?[") {
+			continue
+		}
+		for _, hint := range globSensitiveHints {
+			if strings.Contains(tok, hint) {
+				return true
+			}
 		}
 	}
 	return false
@@ -242,14 +260,24 @@ func IsSafeReadOnlyCommand(cmd string) bool {
 		return false
 	}
 
-	segments := splitShellSegments(sanitized)
-	if len(segments) == 0 {
+	segments, ok := splitShellSegmentsStrict(sanitized)
+	if !ok || len(segments) == 0 {
 		return false
+	}
+	isAllowedBinPath := func(raw string) bool {
+		if !strings.Contains(raw, "/") {
+			return true
+		}
+		cleaned := filepath.ToSlash(filepath.Clean(raw))
+		return strings.HasPrefix(cleaned, "/usr/bin/") || strings.HasPrefix(cleaned, "/bin/")
 	}
 	for _, seg := range segments {
 		fields := strings.Fields(seg)
 		if len(fields) == 0 {
 			continue
+		}
+		if !isAllowedBinPath(fields[0]) {
+			return false
 		}
 		bin := filepath.Base(fields[0])
 		switch bin {
@@ -262,7 +290,7 @@ func IsSafeReadOnlyCommand(cmd string) bool {
 				}
 				idx++
 			}
-			if idx >= len(fields) || filepath.Base(fields[idx]) != "docker" {
+			if idx >= len(fields) || !isAllowedBinPath(fields[idx]) || filepath.Base(fields[idx]) != "docker" {
 				return false
 			}
 			if idx+1 >= len(fields) || !safeDockerSubcmds[fields[idx+1]] {
@@ -287,7 +315,8 @@ func IsSafeReadOnlyCommand(cmd string) bool {
 		case "find":
 			for _, f := range fields[1:] {
 				fl := strings.ToLower(f)
-				if fl == "-exec" || fl == "-execdir" || fl == "-delete" || fl == "-ok" || fl == "-okdir" {
+				if fl == "-exec" || fl == "-execdir" || fl == "-delete" || fl == "-ok" || fl == "-okdir" ||
+					fl == "-fprint" || fl == "-fprint0" || fl == "-fprintf" || fl == "-fls" {
 					return false
 				}
 			}
@@ -300,7 +329,7 @@ func IsSafeReadOnlyCommand(cmd string) bool {
 	return true
 }
 
-func splitShellSegments(s string) []string {
+func splitShellSegmentsStrict(s string) ([]string, bool) {
 	var segs []string
 	var cur strings.Builder
 	inSingle := false
@@ -326,11 +355,15 @@ func splitShellSegments(s string) []string {
 				}
 				continue
 			}
-			if ch == '&' && i+1 < len(s) && s[i+1] == '&' {
-				segs = append(segs, strings.TrimSpace(cur.String()))
-				cur.Reset()
-				i++
-				continue
+			if ch == '&' {
+				if i+1 < len(s) && s[i+1] == '&' {
+					segs = append(segs, strings.TrimSpace(cur.String()))
+					cur.Reset()
+					i++
+					continue
+				}
+				// Reject unquoted single '&' background execution operator.
+				return nil, false
 			}
 		}
 		cur.WriteByte(ch)
@@ -338,7 +371,7 @@ func splitShellSegments(s string) []string {
 	if tail := strings.TrimSpace(cur.String()); tail != "" {
 		segs = append(segs, tail)
 	}
-	return segs
+	return segs, true
 }
 
 // RequiresRootPIN enforces PIN-by-default: any command outside the safe read-only allowlist requires a fresh 6-digit Root PIN.
@@ -362,6 +395,10 @@ func IsSensitiveFilePath(path string) bool {
 		return true
 	}
 	if strings.HasSuffix(p, ".env") || strings.Contains(p, "docker-compose") || strings.Contains(p, "secrets") || strings.HasSuffix(p, ".sh") {
+		return true
+	}
+	base := filepath.Base(p)
+	if base == ".bashrc" || base == ".bash_profile" || base == ".profile" || base == ".zshrc" || base == ".zprofile" {
 		return true
 	}
 	return false
@@ -641,7 +678,16 @@ func VPSFileRead(path string, startLine, maxLines int) (map[string]any, error) {
 	if maxLines <= 0 || maxLines > 250 {
 		maxLines = 120
 	}
-	raw, err := os.ReadFile(filepath.Clean(path))
+	cleaned := filepath.Clean(path)
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		return nil, err
+	}
+	const maxReadBytes = 2 * 1024 * 1024
+	if info.Size() > maxReadBytes {
+		return nil, fmt.Errorf("tệp quá lớn (%d bytes > giới hạn %d bytes), hãy dùng tail/head qua vps_exec", info.Size(), maxReadBytes)
+	}
+	raw, err := os.ReadFile(cleaned)
 	if err != nil {
 		return nil, err
 	}
@@ -686,7 +732,7 @@ func VPSFileWrite(v *vault.Vault, path, content, mode, pin string) (map[string]a
 		return nil, err
 	}
 	backupPath := ""
-	if _, err := os.Stat(path); err == nil && mode != "append" {
+	if info, err := os.Stat(path); err == nil && mode != "append" && info.Size() <= 2*1024*1024 {
 		if old, rErr := os.ReadFile(path); rErr == nil {
 			backupPath = path + ".jarvis.bak"
 			_ = os.WriteFile(backupPath, old, 0o600)

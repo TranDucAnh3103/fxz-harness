@@ -46,6 +46,8 @@ type Server struct {
 	replayGuard   *seccrypto.ReplayGuard
 
 	jobs        chan PREvent
+	jobsMu      sync.RWMutex
+	jobsClosed  bool
 	stopFlusher chan struct{}
 	wg          sync.WaitGroup
 	closeOnce   sync.Once
@@ -127,8 +129,14 @@ func (s *Server) StartWorkers(ctx context.Context) {
 
 // StopWorkers closes the job queue and waits for in-flight workers and the outbox flusher to finish.
 func (s *Server) StopWorkers() {
+	if s.linkPortal != nil {
+		s.linkPortal.Stop()
+	}
 	s.closeOnce.Do(func() {
+		s.jobsMu.Lock()
+		s.jobsClosed = true
 		close(s.jobs)
+		s.jobsMu.Unlock()
 		close(s.stopFlusher)
 	})
 	s.wg.Wait()
@@ -225,11 +233,20 @@ func (s *Server) enqueueEvent(w http.ResponseWriter, r *http.Request, ev PREvent
 		return
 	}
 
+	s.jobsMu.RLock()
+	if s.jobsClosed {
+		s.jobsMu.RUnlock()
+		_ = s.store.UpdateWebhookStatus(r.Context(), ev.Provider, ev.DeliveryID, "failed", "server shutting down")
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	select {
 	case s.jobs <- ev:
+		s.jobsMu.RUnlock()
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"status":"accepted"}`))
 	default:
+		s.jobsMu.RUnlock()
 		_ = s.store.UpdateWebhookStatus(r.Context(), ev.Provider, ev.DeliveryID, "failed", "queue full")
 		http.Error(w, "worker queue full", http.StatusServiceUnavailable)
 	}
@@ -316,9 +333,15 @@ func (s *Server) flushOutboxOnce(ctx context.Context) {
 		return
 	}
 	for _, it := range items {
-		if err := s.notifier.SendAlert(flushCtx, it.PayloadText); err != nil {
+		var sendErr error
+		if ch := strings.TrimSpace(it.ChannelID); ch != "" && ch != "default" {
+			sendErr = s.notifier.SendToChannel(flushCtx, ch, it.PayloadText)
+		} else {
+			sendErr = s.notifier.SendAlert(flushCtx, it.PayloadText)
+		}
+		if sendErr != nil {
 			backoff := outboxBackoff(it.Attempts)
-			if mErr := s.store.MarkOutboxRetryOrDead(flushCtx, it.ID, err.Error(), backoff); mErr != nil {
+			if mErr := s.store.MarkOutboxRetryOrDead(flushCtx, it.ID, sendErr.Error(), backoff); mErr != nil {
 				s.logger.Error("mark outbox retry failed", "id", it.ID, "error", mErr)
 			}
 			continue
@@ -343,7 +366,7 @@ func outboxBackoff(attempts int) time.Duration {
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	sqliteOK := s.store.Ping(r.Context()) == nil
+	sqliteOK := s.store != nil && s.store.Ping(r.Context()) == nil
 	status := http.StatusOK
 	label := "ok"
 	if !sqliteOK {

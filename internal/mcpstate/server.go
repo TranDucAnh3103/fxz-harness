@@ -334,7 +334,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			}
 			return marshalJSON(map[string]any{
 				"learned":       mem,
-				"memory_synced": syncErr == "",
+				"memory_synced": syncer != nil && syncErr == "",
 				"sync_error":    syncErr,
 			})
 		},
@@ -372,7 +372,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			}
 			return marshalJSON(map[string]any{
 				"observation":   obs,
-				"memory_synced": syncErr == "",
+				"memory_synced": syncer != nil && syncErr == "",
 				"sync_error":    syncErr,
 			})
 		},
@@ -401,10 +401,10 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 				}
 			}
 			if in.Days <= 0 || in.Days > 60 {
-				in.Days = 2
+				in.Days = 3
 			}
 			if in.Limit <= 0 || in.Limit > 50 {
-				in.Limit = 20
+				in.Limit = 25
 			}
 			memories, err := st.ListLearnedMemories(ctx, in.Category, in.Limit)
 			if err != nil {
@@ -455,7 +455,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			return marshalJSON(map[string]any{
 				"id":            in.ID,
 				"removed":       removed,
-				"memory_synced": syncErr == "",
+				"memory_synced": syncer != nil && syncErr == "",
 				"sync_error":    syncErr,
 			})
 		},
@@ -547,7 +547,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			}
 			return marshalJSON(map[string]any{
 				"fact":         fact,
-				"facts_synced": syncErr == "",
+				"facts_synced": syncer != nil && syncErr == "",
 				"sync_error":   syncErr,
 			})
 		},
@@ -611,7 +611,7 @@ func RegisterToolsWithSyncer(srv *mcpproto.Server, st *store.Store, syncer *Memo
 			return marshalJSON(map[string]any{
 				"key":          in.Key,
 				"removed":      removed,
-				"facts_synced": syncErr == "",
+				"facts_synced": syncer != nil && syncErr == "",
 				"sync_error":   syncErr,
 			})
 		},

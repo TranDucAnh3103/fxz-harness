@@ -141,6 +141,9 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", err
 			}
+			if v == nil {
+				return "", fmt.Errorf("vault chưa khởi tạo")
+			}
 			ch, err := v.VerifyOTPChallenge(in.ChallengeID, in.Purpose, in.OTPCode)
 			if err != nil {
 				auditSec(ctx, "otp_verify_failed", in.Purpose)
@@ -175,6 +178,9 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", err
 			}
+			if v == nil {
+				return "", fmt.Errorf("vault chưa khởi tạo")
+			}
 			if err := v.ResetRootPINWithOTP(in.OTPCode, in.NewPIN); err != nil {
 				auditSec(ctx, "pin_reset_failed", err.Error())
 				return "", err
@@ -204,6 +210,9 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return "", err
+			}
+			if v == nil {
+				return "", fmt.Errorf("vault chưa khởi tạo")
 			}
 			if err := v.ChangeRootPINWithOTP(in.OldPIN, in.NewPIN, in.OTPCode); err != nil {
 				auditSec(ctx, "pin_change_failed", err.Error())

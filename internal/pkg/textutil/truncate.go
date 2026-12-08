@@ -1,9 +1,12 @@
 package textutil
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
+
+var untrustedDelimiterRe = regexp.MustCompile(`(?i)</?untrusted_external_data[^>]*>`)
 
 // TruncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
 func TruncateUTF8(s string, maxBytes int) string {
@@ -33,13 +36,10 @@ func cutValidUTF8(s string, maxBytes int) string {
 // neutralizing any embedded delimiter tags so untrusted input cannot break out of the block.
 func WrapUntrusted(source, payload string) string {
 	safeSource := strings.ReplaceAll(source, `"`, "")
-	replacer := strings.NewReplacer(
-		"</untrusted_external_data>", "&lt;/untrusted_external_data&gt;",
-		"</UNTRUSTED_EXTERNAL_DATA>", "&lt;/UNTRUSTED_EXTERNAL_DATA&gt;",
-		"<untrusted_external_data", "&lt;untrusted_external_data",
-		"<UNTRUSTED_EXTERNAL_DATA", "&lt;UNTRUSTED_EXTERNAL_DATA",
-	)
-	safePayload := replacer.Replace(payload)
+	safePayload := untrustedDelimiterRe.ReplaceAllStringFunc(payload, func(match string) string {
+		s := strings.ReplaceAll(match, "<", "&lt;")
+		return strings.ReplaceAll(s, ">", "&gt;")
+	})
 	return "<untrusted_external_data source=\"" + safeSource + "\">\n" +
 		safePayload +
 		"\n</untrusted_external_data>"

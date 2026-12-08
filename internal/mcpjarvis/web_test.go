@@ -83,3 +83,19 @@ func TestWebFetchDirectMarkdown(t *testing.T) {
 		t.Fatalf("unexpected fetched markdown: %q", content)
 	}
 }
+
+func TestWebFetchBlocksLoopbackRedirect(t *testing.T) {
+	privateTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("internal secret"))
+	}))
+	defer privateTarget.Close()
+
+	hc := newPublicSafeHTTPClient(5e9)
+	req, err := http.NewRequest(http.MethodGet, privateTarget.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hc.CheckRedirect(req, []*http.Request{req}); err == nil {
+		t.Fatalf("expected CheckRedirect to block loopback redirect target %s", privateTarget.URL)
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tranducanh3103/harness-agent/internal/pkg/httputil"
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 )
 
@@ -33,7 +34,7 @@ var (
 		"pin": true, "bao-mat": true, "baomat": true, "nhay-cam": true,
 	}
 	sensitiveKeyRegex = regexp.MustCompile(`(?i)\b(password|passwd|pwd|mật khẩu|mat khau|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|pin|otp|cvv|cccd|seed phrase)\b`)
-	secretTokenRegex  = regexp.MustCompile(`(GOCSPX-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|ATATT3[A-Za-z0-9_=:-]{12,}|sk-[A-Za-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+	secretTokenRegex  = regexp.MustCompile(`(GOCSPX-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|ATATT3[A-Za-z0-9_=:-]{12,}|sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
 )
 
 // MemoNote represents a normalized note returned by MemoStack.
@@ -99,7 +100,7 @@ type cachedJWT struct {
 func NewMemoClient(v *vault.Vault) *MemoClient {
 	return &MemoClient{
 		vault:  v,
-		http:   &http.Client{Timeout: 15 * time.Second},
+		http:   httputil.NewLowMemClient(15 * time.Second),
 		tokens: make(map[string]cachedJWT),
 	}
 }
@@ -223,7 +224,7 @@ func VerifyTokenMe(ctx context.Context, baseURL, token string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := httputil.NewLowMemClient(10 * time.Second).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -273,38 +274,55 @@ func (c *MemoClient) authFor(ctx context.Context, accountSelector string) (token
 }
 
 func (c *MemoClient) doJSON(ctx context.Context, accountSelector, method, path string, reqBody any) ([]byte, string, error) {
-	tok, baseURL, alias, err := c.authFor(ctx, accountSelector)
-	if err != nil {
-		return nil, "", err
-	}
-	var bodyReader io.Reader
+	var bodyBytes []byte
 	if reqBody != nil {
-		b, _ := json.Marshal(reqBody)
-		bodyReader = bytes.NewReader(b)
+		var err error
+		bodyBytes, err = json.Marshal(reqBody)
+		if err != nil {
+			return nil, "", fmt.Errorf("marshal memostack request: %w", err)
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, bodyReader)
-	if err != nil {
-		return nil, alias, err
+
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, baseURL, alias, err := c.authFor(ctx, accountSelector)
+		if err != nil {
+			return nil, "", err
+		}
+		var bodyReader io.Reader
+		if bodyBytes != nil {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, baseURL+path, bodyReader)
+		if err != nil {
+			return nil, alias, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if bodyBytes != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, alias, err
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, alias, fmt.Errorf("read memostack %s %s response: %w", method, path, readErr)
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.mu.Lock()
+			delete(c.tokens, alias)
+			c.mu.Unlock()
+			if attempt == 0 {
+				continue
+			}
+		}
+		if resp.StatusCode >= 300 {
+			return nil, alias, fmt.Errorf("memostack %s %s HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		return raw, alias, nil
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, alias, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if resp.StatusCode == http.StatusUnauthorized {
-		c.mu.Lock()
-		delete(c.tokens, alias)
-		c.mu.Unlock()
-	}
-	if resp.StatusCode >= 300 {
-		return nil, alias, fmt.Errorf("memostack %s %s HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	return raw, alias, nil
+	return nil, "", fmt.Errorf("memostack %s %s exceeded retry attempts", method, path)
 }
 
 // ListNotes retrieves recent or keyword-matched notes with automatic secret masking.
@@ -345,11 +363,21 @@ func (c *MemoClient) SearchNotes(ctx context.Context, account, query, mode strin
 			"limit": limit,
 		})
 		if err == nil {
-			notes := parseMemoNoteList(raw)
-			for i := range notes {
-				notes[i].Content, notes[i].HasSecrets = MaskSensitiveMemo(notes[i].Title, notes[i].Content, notes[i].Tags)
+			parsed := parseMemoNoteList(raw)
+			notes := make([]MemoNote, 0, len(parsed))
+			for _, n := range parsed {
+				if strings.TrimSpace(n.ID) == "" && strings.TrimSpace(n.Title) == "" {
+					continue
+				}
+				n.Content, n.HasSecrets = MaskSensitiveMemo(n.Title, n.Content, n.Tags)
+				if r := []rune(n.Content); len(r) > 600 {
+					n.Content = string(r[:600]) + "..."
+				}
+				notes = append(notes, n)
 			}
-			return notes, alias, nil
+			if len(notes) > 0 {
+				return notes, alias, nil
+			}
 		}
 	}
 	return c.ListNotes(ctx, account, query, "", limit)
@@ -677,18 +705,31 @@ func mapToMemoNote(m map[string]any) MemoNote {
 	if id == "" {
 		id, _ = m["id"].(string)
 	}
+	if id == "" {
+		id, _ = m["note_id"].(string)
+	}
+	meta, _ := m["metadata"].(map[string]any)
+
 	title, _ := m["title"].(string)
+	if title == "" && meta != nil {
+		title, _ = meta["title"].(string)
+	}
 	content, _ := m["content"].(string)
+	if content == "" {
+		content, _ = m["content_chunk"].(string)
+	}
 	updatedAt, _ := m["updatedAt"].(string)
 	if updatedAt == "" {
 		updatedAt, _ = m["updated_at"].(string)
 	}
 	var tags []string
-	if rawTags, ok := m["tags"].([]any); ok {
-		for _, t := range rawTags {
-			if ts, ok := t.(string); ok && ts != "" {
-				tags = append(tags, ts)
-			}
+	rawTags, _ := m["tags"].([]any)
+	if len(rawTags) == 0 && meta != nil {
+		rawTags, _ = meta["tags"].([]any)
+	}
+	for _, t := range rawTags {
+		if ts, ok := t.(string); ok && ts != "" {
+			tags = append(tags, ts)
 		}
 	}
 	var folder string
