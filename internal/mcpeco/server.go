@@ -82,7 +82,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"account": alias, "web_url": MemoStackFrontendURL, "count": len(notes), "notes": notes})
+			resp := map[string]any{"account": alias, "web_url": MemoStackFrontendURL, "count": len(notes), "notes": notes}
+			if len(notes) > 0 {
+				resp["preview_warning"] = "Note content in list output is a truncated/masked preview (max 220 chars). NEVER pass it to memo_update_note(content=...); omit content when changing folder/tags/color/title, or call memo_get_note first if rewriting text."
+			}
+			return marshalJSON(resp)
 		},
 	})
 
@@ -116,7 +120,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			if err != nil {
 				return "", err
 			}
-			return marshalJSON(map[string]any{"account": alias, "mode": in.Mode, "count": len(notes), "notes": notes})
+			resp := map[string]any{"account": alias, "mode": in.Mode, "count": len(notes), "notes": notes}
+			if len(notes) > 0 {
+				resp["preview_warning"] = "Search output contains chunks/previews only (content_truncated=true when capped). NEVER pass search previews to memo_update_note(content=...); use memo_move_notes for folders or omit content when updating metadata, and call memo_get_note before editing body text."
+			}
+			return marshalJSON(resp)
 		},
 	})
 
@@ -149,7 +157,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_update_note",
-		Description: "Update an existing MemoStack note by note_id (PUT /api/notes/:id), including title, content, tags, folder_id, color, pin, or archive state. ALWAYS use this when editing/updating/merging into an existing note instead of memo_create_note.",
+		Description: "Update an existing MemoStack note by note_id (PUT /api/notes/:id), including title, content, tags, folder_id, color, pin, or archive state. ALWAYS omit content when only updating folder_id, tags, color, title, pin, or archive (or use memo_move_notes for folders). Passing truncated/masked content is blocked unless allow_shrink=true.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"note_id"},
@@ -157,9 +165,10 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				"account":      map[string]any{"type": "string"},
 				"note_id":      map[string]any{"type": "string"},
 				"title":        map[string]any{"type": "string"},
-				"content":      map[string]any{"type": "string"},
+				"content":      map[string]any{"type": "string", "description": "Optional full body text. OMIT completely unless intentionally editing note body text."},
+				"allow_shrink": map[string]any{"type": "boolean", "description": "Set true only if intentionally shortening existing note content by >40%."},
 				"tags":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"folder_id":    map[string]any{"type": "string"},
+				"folder_id":    map[string]any{"type": "string", "description": "Target folder ID or exact folder name."},
 				"clear_folder": map[string]any{"type": "boolean"},
 				"color":        map[string]any{"type": "string"},
 				"clear_color":  map[string]any{"type": "boolean"},
@@ -173,6 +182,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				NoteID      string   `json:"note_id"`
 				Title       string   `json:"title"`
 				Content     string   `json:"content"`
+				AllowShrink bool     `json:"allow_shrink"`
 				Tags        []string `json:"tags"`
 				FolderID    string   `json:"folder_id"`
 				ClearFolder bool     `json:"clear_folder"`
@@ -187,6 +197,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			note, alias, err := memo.UpdateNoteWithOptions(ctx, in.Account, in.NoteID, MemoNoteWriteOptions{
 				Title:       in.Title,
 				Content:     in.Content,
+				AllowShrink: in.AllowShrink,
 				Tags:        in.Tags,
 				FolderID:    in.FolderID,
 				ClearFolder: in.ClearFolder,
@@ -341,14 +352,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_move_notes",
-		Description: "Move one or more MemoStack notes into a folder (or clear folder when folder_id is empty) via PATCH /api/notes/move.",
+		Description: "Move one or more MemoStack notes into a real Folder (folder != tag; NEVER overwrite note content or replace folders with tags) via PATCH /api/notes/move. Accepts folder ID or exact folder name.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"note_ids"},
 			"properties": map[string]any{
 				"account":   map[string]any{"type": "string"},
 				"note_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"folder_id": map[string]any{"type": "string", "description": "Target folder ID; omit or leave empty to unassign from folder."},
+				"folder_id": map[string]any{"type": "string", "description": "Target folder ID or exact folder name; omit or leave empty to unassign from folder."},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -396,7 +407,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "memo_create_folder",
-		Description: "Create a MemoStack folder/category (POST /api/folders).",
+		Description: "Create a real MemoStack folder/category (POST /api/folders; NOT a tag). Returns the existing folder if one with the same name already exists.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"name"},

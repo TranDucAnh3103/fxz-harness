@@ -36,22 +36,24 @@ var (
 	sensitiveKeyRegex = regexp.MustCompile(`(?i)\b(password|passwd|pwd|mật khẩu|mat khau|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|pin|otp|cvv|cccd|seed phrase)\b`)
 	secretTokenRegex  = regexp.MustCompile(`(GOCSPX-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|ATATT3[A-Za-z0-9_=:-]{12,}|sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
 	memoHexColorRegex = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	memoObjectIDRegex = regexp.MustCompile(`^[0-9a-fA-F]{24}$`)
 )
 
 // MemoNote represents a normalized note returned by MemoStack.
 type MemoNote struct {
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	Content    string   `json:"content"`
-	Tags       []string `json:"tags,omitempty"`
-	Folder     string   `json:"folder,omitempty"`
-	FolderID   string   `json:"folder_id,omitempty"`
-	Color      string   `json:"color,omitempty"`
-	IsPinned   bool     `json:"is_pinned,omitempty"`
-	IsArchived bool     `json:"is_archived,omitempty"`
-	UpdatedAt  string   `json:"updated_at,omitempty"`
-	WebURL     string   `json:"web_url"`
-	HasSecrets bool     `json:"has_secrets,omitempty"`
+	ID               string   `json:"id"`
+	Title            string   `json:"title"`
+	Content          string   `json:"content"`
+	ContentTruncated bool     `json:"content_truncated,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	Folder           string   `json:"folder,omitempty"`
+	FolderID         string   `json:"folder_id,omitempty"`
+	Color            string   `json:"color,omitempty"`
+	IsPinned         bool     `json:"is_pinned,omitempty"`
+	IsArchived       bool     `json:"is_archived,omitempty"`
+	UpdatedAt        string   `json:"updated_at,omitempty"`
+	WebURL           string   `json:"web_url"`
+	HasSecrets       bool     `json:"has_secrets,omitempty"`
 }
 
 // MemoListOptions controls optional filters for listing MemoStack notes.
@@ -68,6 +70,7 @@ type MemoListOptions struct {
 type MemoNoteWriteOptions struct {
 	Title       string
 	Content     string
+	AllowShrink bool
 	Tags        []string
 	FolderID    string
 	ClearFolder bool
@@ -388,7 +391,11 @@ func (c *MemoClient) ListNotesWithOptions(ctx context.Context, account string, o
 		q.Set("tag", strings.TrimSpace(opts.Tag))
 	}
 	if strings.TrimSpace(opts.FolderID) != "" {
-		q.Set("folderId", strings.TrimSpace(opts.FolderID))
+		resolvedFolderID, err := c.resolveFolderID(ctx, account, opts.FolderID)
+		if err != nil {
+			return nil, "", err
+		}
+		q.Set("folderId", resolvedFolderID)
 	}
 	if opts.IsArchived != nil {
 		q.Set("isArchived", fmt.Sprintf("%t", *opts.IsArchived))
@@ -403,8 +410,9 @@ func (c *MemoClient) ListNotesWithOptions(ctx context.Context, account string, o
 	notes := parseMemoNoteList(raw)
 	for i := range notes {
 		notes[i].Content, notes[i].HasSecrets = MaskSensitiveMemo(notes[i].Title, notes[i].Content, notes[i].Tags)
-		if len([]rune(notes[i].Content)) > 220 {
-			notes[i].Content = string([]rune(notes[i].Content)[:220]) + "..."
+		if r := []rune(notes[i].Content); len(r) > 220 {
+			notes[i].Content = string(r[:220]) + "..."
+			notes[i].ContentTruncated = true
 		}
 	}
 	return notes, alias, nil
@@ -430,6 +438,7 @@ func (c *MemoClient) SearchNotes(ctx context.Context, account, query, mode strin
 				n.Content, n.HasSecrets = MaskSensitiveMemo(n.Title, n.Content, n.Tags)
 				if r := []rune(n.Content); len(r) > 600 {
 					n.Content = string(r[:600]) + "..."
+					n.ContentTruncated = true
 				}
 				notes = append(notes, n)
 			}
@@ -481,7 +490,11 @@ func (c *MemoClient) CreateNoteWithOptions(ctx context.Context, account string, 
 		payload["tags"] = opts.Tags
 	}
 	if fid := strings.TrimSpace(opts.FolderID); fid != "" {
-		payload["folderId"] = fid
+		resolvedFolderID, err := c.resolveFolderID(ctx, account, fid)
+		if err != nil {
+			return MemoNote{}, "", err
+		}
+		payload["folderId"] = resolvedFolderID
 	}
 	if col := strings.TrimSpace(opts.Color); col != "" {
 		payload["color"] = col
@@ -517,6 +530,30 @@ func (c *MemoClient) UpdateNoteWithOptions(ctx context.Context, account, noteID 
 		payload["title"] = t
 	}
 	if strings.TrimSpace(opts.Content) != "" {
+		if containsMemoRedactionMarker(opts.Content) {
+			return MemoNote{}, "", errors.New("refusing to overwrite note content with redacted security placeholders; omit content to update only folder/tags/color/title, or edit sensitive notes directly in MemoStack")
+		}
+		rawExisting, aliasExisting, getErr := c.doJSON(ctx, account, http.MethodGet, "/api/notes/"+url.PathEscape(id), nil)
+		if getErr != nil {
+			return MemoNote{}, aliasExisting, fmt.Errorf("failed to inspect existing note before content update: %w", getErr)
+		}
+		if existingNote, ok := decodeRawMemoNote(rawExisting); ok {
+			if _, hasSecrets := MaskSensitiveMemo(existingNote.Title, existingNote.Content, existingNote.Tags); hasSecrets {
+				return MemoNote{}, aliasExisting, errors.New("refusing to overwrite content of a secret/credential note via AI tool; omit content to update only folder/tags/color/title")
+			}
+			existingTrimmed := strings.TrimSpace(existingNote.Content)
+			newTrimmed := strings.TrimSpace(opts.Content)
+			existingRunes := len([]rune(existingTrimmed))
+			newRunes := len([]rune(newTrimmed))
+			if existingRunes >= 150 && !opts.AllowShrink {
+				if strings.HasSuffix(newTrimmed, "...") && !strings.HasSuffix(existingTrimmed, "...") && newRunes <= 650 {
+					return MemoNote{}, aliasExisting, fmt.Errorf("refusing to overwrite full note content (%d chars) with a '...' truncated preview (%d chars); call memo_get_note first, omit content if only changing folder/tags/color/title, or set allow_shrink=true if intentional", existingRunes, newRunes)
+				}
+				if newRunes*100 < existingRunes*60 {
+					return MemoNote{}, aliasExisting, fmt.Errorf("refusing to shrink note content from %d to %d chars (>40%% reduction); omit content if only updating folder/tags/color/title (or use memo_move_notes for folders), or pass allow_shrink=true if intentional", existingRunes, newRunes)
+				}
+			}
+		}
 		payload["content"] = opts.Content
 	}
 	if opts.Tags != nil {
@@ -525,7 +562,11 @@ func (c *MemoClient) UpdateNoteWithOptions(ctx context.Context, account, noteID 
 	if opts.ClearFolder {
 		payload["folderId"] = nil
 	} else if fid := strings.TrimSpace(opts.FolderID); fid != "" {
-		payload["folderId"] = fid
+		resolvedFolderID, err := c.resolveFolderID(ctx, account, fid)
+		if err != nil {
+			return MemoNote{}, "", err
+		}
+		payload["folderId"] = resolvedFolderID
 	}
 	if opts.ClearColor {
 		payload["color"] = nil
@@ -611,7 +652,11 @@ func (c *MemoClient) MoveNotesToFolder(ctx context.Context, account string, note
 	}
 	var folderVal any
 	if fid := strings.TrimSpace(folderID); fid != "" {
-		folderVal = fid
+		resolvedFolderID, err := c.resolveFolderID(ctx, account, fid)
+		if err != nil {
+			return 0, "", err
+		}
+		folderVal = resolvedFolderID
 	}
 	raw, alias, err := c.doJSON(ctx, account, http.MethodPatch, "/api/notes/move", map[string]any{
 		"noteIds":  ids,
@@ -634,6 +679,26 @@ func (c *MemoClient) MoveNotesToFolder(ctx context.Context, account string, note
 	return len(ids), alias, nil
 }
 
+func (c *MemoClient) resolveFolderID(ctx context.Context, account, folderRef string) (string, error) {
+	trimmed := strings.TrimSpace(folderRef)
+	if trimmed == "" {
+		return "", nil
+	}
+	if memoObjectIDRegex.MatchString(trimmed) {
+		return trimmed, nil
+	}
+	folders, _, err := c.ListFolders(ctx, account)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve folder %q: %w", trimmed, err)
+	}
+	for _, f := range folders {
+		if strings.TrimSpace(f.ID) == trimmed || (strings.EqualFold(strings.TrimSpace(f.Name), trimmed) && strings.TrimSpace(f.ID) != "") {
+			return f.ID, nil
+		}
+	}
+	return "", fmt.Errorf("folder %q not found; create it first with memo_create_folder or pass a valid folder_id", trimmed)
+}
+
 // ListFolders lists MemoStack folders/categories (GET /api/folders).
 func (c *MemoClient) ListFolders(ctx context.Context, account string) ([]MemoFolder, string, error) {
 	raw, alias, err := c.doJSON(ctx, account, http.MethodGet, "/api/folders", nil)
@@ -644,10 +709,18 @@ func (c *MemoClient) ListFolders(ctx context.Context, account string) ([]MemoFol
 }
 
 // CreateFolder creates a MemoStack folder/category (POST /api/folders).
+// If a folder with the same name (case-insensitive) already exists, it returns the existing folder cleanly.
 func (c *MemoClient) CreateFolder(ctx context.Context, account, name, color, icon string) (MemoFolder, string, error) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return MemoFolder{}, "", errors.New("folder name is required")
+	}
+	if existing, listAlias, listErr := c.ListFolders(ctx, account); listErr == nil {
+		for _, f := range existing {
+			if strings.EqualFold(strings.TrimSpace(f.Name), trimmed) && strings.TrimSpace(f.ID) != "" {
+				return f, listAlias, nil
+			}
+		}
 	}
 	payload := map[string]any{"name": trimmed}
 	if col := strings.TrimSpace(color); col != "" {
@@ -964,8 +1037,12 @@ func mapToMemoNote(m map[string]any) MemoNote {
 		title, _ = meta["title"].(string)
 	}
 	content, _ := m["content"].(string)
+	contentTruncated := false
 	if content == "" {
-		content, _ = m["content_chunk"].(string)
+		if chunk, ok := m["content_chunk"].(string); ok && chunk != "" {
+			content = chunk
+			contentTruncated = true
+		}
 	}
 	updatedAt, _ := m["updatedAt"].(string)
 	if updatedAt == "" {
@@ -1000,18 +1077,42 @@ func mapToMemoNote(m map[string]any) MemoNote {
 		webURL = fmt.Sprintf("%s/notes/%s", MemoStackFrontendURL, id)
 	}
 	return MemoNote{
-		ID:         id,
-		Title:      title,
-		Content:    content,
-		Tags:       tags,
-		Folder:     folder,
-		FolderID:   folderID,
-		Color:      color,
-		IsPinned:   isPinned,
-		IsArchived: isArchived,
-		UpdatedAt:  updatedAt,
-		WebURL:     webURL,
+		ID:               id,
+		Title:            title,
+		Content:          content,
+		ContentTruncated: contentTruncated,
+		Tags:             tags,
+		Folder:           folder,
+		FolderID:         folderID,
+		Color:            color,
+		IsPinned:         isPinned,
+		IsArchived:       isArchived,
+		UpdatedAt:        updatedAt,
+		WebURL:           webURL,
 	}
+}
+
+func containsMemoRedactionMarker(s string) bool {
+	return strings.Contains(s, "[ĐÃ ẨN - XEM TRÊN MEMOSTACK]") ||
+		strings.Contains(s, "[DỮ LIỆU NHẠY CẢM ĐÃ ẨN") ||
+		strings.Contains(s, "[GHI CHÚ NHẠY CẢM ĐÃ ẨN") ||
+		strings.Contains(s, "[DÒNG NHẠY CẢM ĐÃ ẨN")
+}
+
+func decodeRawMemoNote(raw []byte) (MemoNote, bool) {
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return MemoNote{}, false
+	}
+	node := env
+	if d, ok := env["data"].(map[string]any); ok {
+		node = d
+	} else if n, ok := env["note"].(map[string]any); ok {
+		node = n
+	} else if _, hasArr := env["data"].([]any); hasArr {
+		return MemoNote{}, false
+	}
+	return mapToMemoNote(node), true
 }
 
 func parseMemoSingleNote(raw []byte) (MemoNote, error) {
