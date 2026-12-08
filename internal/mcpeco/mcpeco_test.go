@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -154,6 +155,8 @@ func TestMemoClientUpdateAndFindRelatedNotes(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/notes/note123":
+			_, _ = w.Write([]byte(`{"data":{"_id":"note123","title":"Icon xóa, ẩn, chỉnh sửa trang chủ","content":"Hiển thị 3 icon cho card","updatedAt":"2026-12-07T23:50:00Z"}}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/api/notes/note123":
 			putMethod = r.Method
 			putPath = r.URL.Path
@@ -387,5 +390,133 @@ func TestMemoClientDeleteRestoreFoldersAndMetadata(t *testing.T) {
 	}
 	if _, err := client.DeleteFolder(context.Background(), "main", "folder2"); err != nil {
 		t.Fatalf("DeleteFolder failed: %v", err)
+	}
+}
+
+func TestMemoClientUpdateContentSafetyAndFolderResolve(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("JWT_SECRET=test-jwt-secret-key\n"), 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	t.Setenv("MEMOSTACK_ENV_FILE", envPath)
+
+	longBody := strings.Repeat("Dong noi dung quan trong ve he thong NodePilot. ", 12) // > 500 runes
+	folderHexID := "65a1b2c3d4e5f6a7b8c9d0e1"
+	postFolderCalls := 0
+	putCalls := 0
+	var lastPut map[string]any
+	var lastMove map[string]any
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/notes/note_long":
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"data":{"_id":"note_long","title":"Tai lieu NodePilot","content":%q,"tags":["infra"]}}`, longBody)))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/notes/note_sec":
+			_, _ = w.Write([]byte(`{"data":{"_id":"note_sec","title":"Prod Credentials","content":"API_KEY=sk-1234567890abcdef123456","tags":["secret"]}}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/notes"):
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"data":[{"_id":"note_long","title":"Tai lieu NodePilot","content":%q,"tags":["infra"]}]}`, longBody)))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/ai/search":
+			_, _ = w.Write([]byte(`{"data":[{"_id":"note_long","title":"Tai lieu NodePilot","content_chunk":"Doan trich ngan tu vector DB"}]}`))
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/notes/note_long" || r.URL.Path == "/api/notes/note_sec"):
+			putCalls++
+			_ = json.NewDecoder(r.Body).Decode(&lastPut)
+			id := strings.TrimPrefix(r.URL.Path, "/api/notes/")
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"data":{"_id":%q,"title":"Tai lieu NodePilot","content":%q,"folderId":%q}}`, id, longBody, folderHexID)))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/notes/move":
+			_ = json.NewDecoder(r.Body).Decode(&lastMove)
+			_, _ = w.Write([]byte(`{"data":{"modifiedCount":1}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/folders":
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"data":[{"_id":%q,"name":"WaveLink","color":"#10b981"}]}`, folderHexID)))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/folders":
+			postFolderCalls++
+			http.Error(w, "should not duplicate existing folder", http.StatusBadRequest)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	v, err := vault.Open(filepath.Join(dir, "secrets"))
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	if err := v.UpsertMemoAccountLocalJWT("main", "stephen@example.com", "user-id-1", ts.URL, true); err != nil {
+		t.Fatalf("UpsertMemoAccountLocalJWT: %v", err)
+	}
+	client := NewMemoClient(v)
+	client.http = ts.Client()
+
+	listed, _, err := client.ListNotes(context.Background(), "main", "", "", 5)
+	if err != nil || len(listed) != 1 || !listed[0].ContentTruncated || !strings.HasSuffix(listed[0].Content, "...") {
+		t.Fatalf("expected truncated list preview flag, got err=%v notes=%+v", err, listed)
+	}
+
+	searched, _, err := client.SearchNotes(context.Background(), "main", "NodePilot", "semantic", 5)
+	if err != nil || len(searched) != 1 || !searched[0].ContentTruncated {
+		t.Fatalf("expected content_chunk semantic result to set ContentTruncated=true, got err=%v notes=%+v", err, searched)
+	}
+
+	// Copy-pasting truncated "..." preview into UpdateNote must be rejected without touching backend.
+	if _, _, err := client.UpdateNote(context.Background(), "main", "note_long", "", listed[0].Content, nil); err == nil {
+		t.Fatal("expected UpdateNote with '...' truncated preview to be blocked")
+	}
+
+	// Shrinking content by >40% without AllowShrink must be rejected.
+	if _, _, err := client.UpdateNoteWithOptions(context.Background(), "main", "note_long", MemoNoteWriteOptions{
+		Content: "Noi dung qua ngan xoa het du lieu cu.",
+	}); err == nil {
+		t.Fatal("expected >40% content shrink to be blocked when AllowShrink is false")
+	}
+
+	// Redacted placeholder must always be rejected.
+	if _, _, err := client.UpdateNoteWithOptions(context.Background(), "main", "note_long", MemoNoteWriteOptions{
+		Content:     "API_KEY: [ĐÃ ẨN - XEM TRÊN MEMOSTACK]",
+		AllowShrink: true,
+	}); err == nil {
+		t.Fatal("expected redacted placeholder overwrite to be rejected")
+	}
+
+	// Secret-bearing note must refuse content overwrite even with AllowShrink=true.
+	if _, _, err := client.UpdateNoteWithOptions(context.Background(), "main", "note_sec", MemoNoteWriteOptions{
+		Content:     "replaced body",
+		AllowShrink: true,
+	}); err == nil {
+		t.Fatal("expected secret note content overwrite to be rejected")
+	}
+	if putCalls != 0 {
+		t.Fatalf("expected 0 PUT calls after guard rejections, got %d", putCalls)
+	}
+
+	// Metadata-only update (omitting Content) resolves folder name -> ObjectId and succeeds even on secret note.
+	if _, _, err := client.UpdateNoteWithOptions(context.Background(), "main", "note_sec", MemoNoteWriteOptions{
+		FolderID: "WaveLink",
+	}); err != nil {
+		t.Fatalf("expected metadata-only folder update on secret note to pass: %v", err)
+	}
+	if lastPut["folderId"] != folderHexID {
+		t.Fatalf("expected folder name 'WaveLink' resolved to %s, got %v", folderHexID, lastPut["folderId"])
+	}
+	if _, hasContent := lastPut["content"]; hasContent {
+		t.Fatalf("metadata-only update should not send content field: %+v", lastPut)
+	}
+
+	// AllowShrink=true permits intentional rewrite.
+	if _, _, err := client.UpdateNoteWithOptions(context.Background(), "main", "note_long", MemoNoteWriteOptions{
+		Content:     "Tóm tắt ngắn gọn mới có chủ đích.",
+		AllowShrink: true,
+	}); err != nil {
+		t.Fatalf("expected AllowShrink=true to allow intentional shorten: %v", err)
+	}
+
+	// MoveNotesToFolder resolves folder name -> ObjectId.
+	if moved, _, err := client.MoveNotesToFolder(context.Background(), "main", []string{"note_long"}, "wavelink"); err != nil || moved != 1 || lastMove["folderId"] != folderHexID {
+		t.Fatalf("expected MoveNotesToFolder to resolve name to %s, err=%v moved=%d payload=%+v", folderHexID, err, moved, lastMove)
+	}
+
+	// CreateFolder deduplicates existing folder case-insensitively without POST.
+	f, _, err := client.CreateFolder(context.Background(), "main", "wavelink", "", "")
+	if err != nil || f.ID != folderHexID || postFolderCalls != 0 {
+		t.Fatalf("expected CreateFolder to return existing folder without POST, err=%v f=%+v postCalls=%d", err, f, postFolderCalls)
 	}
 }
