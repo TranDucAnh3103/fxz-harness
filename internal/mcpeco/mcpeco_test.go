@@ -270,3 +270,122 @@ func TestMemoClientPGVectorSemanticAnd401Retry(t *testing.T) {
 		t.Fatalf("expected pg123 from semantic FindRelatedNotes, got %+v", related)
 	}
 }
+
+func TestMemoClientDeleteRestoreFoldersAndMetadata(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("JWT_SECRET=test-jwt-secret-key\n"), 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	t.Setenv("MEMOSTACK_ENV_FILE", envPath)
+
+	var deletedIDs []string
+	var lastPutPayload map[string]any
+	var lastMovePayload map[string]any
+	var restoredID string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/notes/note_dup":
+			_, _ = w.Write([]byte(`{"data":{"_id":"note_dup","title":"WaveLink swipe note","content":"Vuot sang trai 40%","tags":["wavelink"]}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/notes/note_cred":
+			_, _ = w.Write([]byte(`{"data":{"_id":"note_cred","title":"wavelinkaudio.id.vn_credentials","content":"password=supersecret","tags":["secret"]}}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/notes/"):
+			deletedIDs = append(deletedIDs, strings.TrimPrefix(r.URL.Path, "/api/notes/"))
+			_, _ = w.Write([]byte(`{"success":true,"data":{"message":"Note deleted"}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/notes/note_dup/restore":
+			restoredID = "note_dup"
+			_, _ = w.Write([]byte(`{"success":true,"data":{"_id":"note_dup","title":"WaveLink swipe note","content":"Vuot sang trai 40%"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/notes/note_main":
+			_ = json.NewDecoder(r.Body).Decode(&lastPutPayload)
+			_, _ = w.Write([]byte(`{"success":true,"data":{"_id":"note_main","title":"Main","content":"Body","folderId":{"_id":"folder1","name":"WaveLink"},"color":"#fef3c7","isPinned":true,"isArchived":false}}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/notes/move":
+			_ = json.NewDecoder(r.Body).Decode(&lastMovePayload)
+			_, _ = w.Write([]byte(`{"success":true,"data":{"modifiedCount":2}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/folders":
+			_, _ = w.Write([]byte(`{"success":true,"data":[{"_id":"folder1","name":"WaveLink","color":"#10b981","icon":"music","notesCount":4,"order":1}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/folders":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"_id":"folder2","name":"Work","color":"#4f46e5","icon":"briefcase"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/folders/folder2":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"_id":"folder2","name":"Work Renamed","color":"#ef4444","icon":"folder"}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/folders/folder2":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"message":"Folder deleted"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	v, err := vault.Open(filepath.Join(dir, "secrets"))
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	if err := v.UpsertMemoAccountLocalJWT("main", "stephen@example.com", "user-id-1", ts.URL, true); err != nil {
+		t.Fatalf("UpsertMemoAccountLocalJWT: %v", err)
+	}
+
+	client := NewMemoClient(v)
+	client.http = ts.Client()
+
+	// Normal note soft-delete works.
+	delNote, _, err := client.DeleteNote(context.Background(), "main", "note_dup", false)
+	if err != nil || delNote.ID != "note_dup" || len(deletedIDs) != 1 || deletedIDs[0] != "note_dup" {
+		t.Fatalf("DeleteNote normal failed: err=%v note=%+v deleted=%v", err, delNote, deletedIDs)
+	}
+
+	// Sensitive credential note must be refused unless allowSensitive=true.
+	if _, _, err := client.DeleteNote(context.Background(), "main", "note_cred", false); err == nil {
+		t.Fatal("expected DeleteNote on sensitive note to fail without allowSensitive")
+	}
+	if _, _, err := client.DeleteNote(context.Background(), "main", "note_cred", true); err != nil {
+		t.Fatalf("expected DeleteNote with allowSensitive=true to pass: %v", err)
+	}
+
+	// Restore works.
+	restored, _, err := client.RestoreNote(context.Background(), "main", "note_dup")
+	if err != nil || restoredID != "note_dup" || restored.ID != "note_dup" {
+		t.Fatalf("RestoreNote failed: err=%v restoredID=%s note=%+v", err, restoredID, restored)
+	}
+
+	// Metadata update works.
+	pinned := true
+	archived := false
+	upd, _, err := client.UpdateNoteWithOptions(context.Background(), "main", "note_main", MemoNoteWriteOptions{
+		FolderID:   "folder1",
+		Color:      "#fef3c7",
+		IsPinned:   &pinned,
+		IsArchived: &archived,
+	})
+	if err != nil || upd.FolderID != "folder1" || upd.Folder != "WaveLink" || upd.Color != "#fef3c7" || !upd.IsPinned {
+		t.Fatalf("UpdateNoteWithOptions failed: err=%v note=%+v payload=%+v", err, upd, lastPutPayload)
+	}
+
+	// MoveNotesToFolder supports non-empty and empty (null) folderId.
+	moved, _, err := client.MoveNotesToFolder(context.Background(), "main", []string{"note_main", "note_dup", "note_main"}, "folder1")
+	if err != nil || moved != 2 || lastMovePayload["folderId"] != "folder1" {
+		t.Fatalf("MoveNotesToFolder failed: err=%v moved=%d payload=%+v", err, moved, lastMovePayload)
+	}
+	if _, _, err := client.MoveNotesToFolder(context.Background(), "main", []string{"note_main"}, ""); err != nil || lastMovePayload["folderId"] != nil {
+		t.Fatalf("MoveNotesToFolder clear failed: err=%v payload=%+v", err, lastMovePayload)
+	}
+
+	// Folder CRUD + color validation.
+	folders, _, err := client.ListFolders(context.Background(), "main")
+	if err != nil || len(folders) != 1 || folders[0].NotesCount != 4 {
+		t.Fatalf("ListFolders failed: err=%v folders=%+v", err, folders)
+	}
+	if _, _, err := client.CreateFolder(context.Background(), "main", "BadColor", "red", ""); err == nil {
+		t.Fatal("expected invalid folder hex color to fail")
+	}
+	createdF, _, err := client.CreateFolder(context.Background(), "main", "Work", "#4f46e5", "briefcase")
+	if err != nil || createdF.ID != "folder2" {
+		t.Fatalf("CreateFolder failed: err=%v folder=%+v", err, createdF)
+	}
+	updatedF, _, err := client.UpdateFolder(context.Background(), "main", "folder2", "Work Renamed", "#ef4444", "folder")
+	if err != nil || updatedF.Name != "Work Renamed" {
+		t.Fatalf("UpdateFolder failed: err=%v folder=%+v", err, updatedF)
+	}
+	if _, err := client.DeleteFolder(context.Background(), "main", "folder2"); err != nil {
+		t.Fatalf("DeleteFolder failed: %v", err)
+	}
+}

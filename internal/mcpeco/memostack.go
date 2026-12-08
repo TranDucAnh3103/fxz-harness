@@ -35,6 +35,7 @@ var (
 	}
 	sensitiveKeyRegex = regexp.MustCompile(`(?i)\b(password|passwd|pwd|mật khẩu|mat khau|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|pin|otp|cvv|cccd|seed phrase)\b`)
 	secretTokenRegex  = regexp.MustCompile(`(GOCSPX-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|gho_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|gsk_[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|ATATT3[A-Za-z0-9_=:-]{12,}|sk-[A-Za-z0-9_-]{16,}|Bearer [A-Za-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+	memoHexColorRegex = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 )
 
 // MemoNote represents a normalized note returned by MemoStack.
@@ -44,9 +45,47 @@ type MemoNote struct {
 	Content    string   `json:"content"`
 	Tags       []string `json:"tags,omitempty"`
 	Folder     string   `json:"folder,omitempty"`
+	FolderID   string   `json:"folder_id,omitempty"`
+	Color      string   `json:"color,omitempty"`
+	IsPinned   bool     `json:"is_pinned,omitempty"`
+	IsArchived bool     `json:"is_archived,omitempty"`
 	UpdatedAt  string   `json:"updated_at,omitempty"`
 	WebURL     string   `json:"web_url"`
 	HasSecrets bool     `json:"has_secrets,omitempty"`
+}
+
+// MemoListOptions controls optional filters for listing MemoStack notes.
+type MemoListOptions struct {
+	Query      string
+	Tag        string
+	FolderID   string
+	IsArchived *bool
+	IsDeleted  *bool
+	Limit      int
+}
+
+// MemoNoteWriteOptions captures optional note fields for create/update operations.
+type MemoNoteWriteOptions struct {
+	Title       string
+	Content     string
+	Tags        []string
+	FolderID    string
+	ClearFolder bool
+	Color       string
+	ClearColor  bool
+	IsPinned    *bool
+	IsArchived  *bool
+}
+
+// MemoFolder represents a MemoStack folder/category.
+type MemoFolder struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Color      string `json:"color,omitempty"`
+	Icon       string `json:"icon,omitempty"`
+	NotesCount int    `json:"notes_count,omitempty"`
+	Order      int    `json:"order,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
 // MaskSensitiveMemo redacts passwords, tokens, API keys, and notes tagged as sensitive BEFORE returning to LLM/Discord.
@@ -327,16 +366,35 @@ func (c *MemoClient) doJSON(ctx context.Context, accountSelector, method, path s
 
 // ListNotes retrieves recent or keyword-matched notes with automatic secret masking.
 func (c *MemoClient) ListNotes(ctx context.Context, account, query, tag string, limit int) ([]MemoNote, string, error) {
+	return c.ListNotesWithOptions(ctx, account, MemoListOptions{
+		Query: query,
+		Tag:   tag,
+		Limit: limit,
+	})
+}
+
+// ListNotesWithOptions retrieves notes with folder, archive, or trash filters and automatic secret masking.
+func (c *MemoClient) ListNotesWithOptions(ctx context.Context, account string, opts MemoListOptions) ([]MemoNote, string, error) {
+	limit := opts.Limit
 	if limit <= 0 || limit > 30 {
 		limit = 10
 	}
 	q := url.Values{}
 	q.Set("limit", fmt.Sprintf("%d", limit))
-	if strings.TrimSpace(query) != "" {
-		q.Set("search", strings.TrimSpace(query))
+	if strings.TrimSpace(opts.Query) != "" {
+		q.Set("search", strings.TrimSpace(opts.Query))
 	}
-	if strings.TrimSpace(tag) != "" {
-		q.Set("tag", strings.TrimSpace(tag))
+	if strings.TrimSpace(opts.Tag) != "" {
+		q.Set("tag", strings.TrimSpace(opts.Tag))
+	}
+	if strings.TrimSpace(opts.FolderID) != "" {
+		q.Set("folderId", strings.TrimSpace(opts.FolderID))
+	}
+	if opts.IsArchived != nil {
+		q.Set("isArchived", fmt.Sprintf("%t", *opts.IsArchived))
+	}
+	if opts.IsDeleted != nil {
+		q.Set("isDeleted", fmt.Sprintf("%t", *opts.IsDeleted))
 	}
 	raw, alias, err := c.doJSON(ctx, account, http.MethodGet, "/api/notes?"+q.Encode(), nil)
 	if err != nil {
@@ -385,83 +443,274 @@ func (c *MemoClient) SearchNotes(ctx context.Context, account, query, mode strin
 
 // GetNote fetches a single note by ID with full content (sensitive data redacted).
 func (c *MemoClient) GetNote(ctx context.Context, account, noteID string) (MemoNote, string, error) {
-	raw, alias, err := c.doJSON(ctx, account, http.MethodGet, "/api/notes/"+url.PathEscape(strings.TrimSpace(noteID)), nil)
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return MemoNote{}, "", errors.New("note_id is required")
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodGet, "/api/notes/"+url.PathEscape(id), nil)
 	if err != nil {
 		return MemoNote{}, alias, err
 	}
-	var env map[string]any
-	if err := json.Unmarshal(raw, &env); err != nil {
+	note, err := parseMemoSingleNote(raw)
+	if err != nil {
 		return MemoNote{}, alias, err
 	}
-	node := env
-	if d, ok := env["data"].(map[string]any); ok {
-		node = d
-	} else if n, ok := env["note"].(map[string]any); ok {
-		node = n
-	}
-	note := mapToMemoNote(node)
-	note.Content, note.HasSecrets = MaskSensitiveMemo(note.Title, note.Content, note.Tags)
 	return note, alias, nil
 }
 
 // CreateNote creates a new note in MemoStack and returns normalized masked note metadata.
 func (c *MemoClient) CreateNote(ctx context.Context, account, title, content string, tags []string) (MemoNote, string, error) {
-	payload := map[string]any{
-		"title":   strings.TrimSpace(title),
-		"content": content,
+	return c.CreateNoteWithOptions(ctx, account, MemoNoteWriteOptions{
+		Title:   title,
+		Content: content,
+		Tags:    tags,
+	})
+}
+
+// CreateNoteWithOptions creates a new note in MemoStack with optional folder and color metadata.
+func (c *MemoClient) CreateNoteWithOptions(ctx context.Context, account string, opts MemoNoteWriteOptions) (MemoNote, string, error) {
+	title := strings.TrimSpace(opts.Title)
+	if title == "" {
+		return MemoNote{}, "", errors.New("title is required")
 	}
-	if len(tags) > 0 {
-		payload["tags"] = tags
+	payload := map[string]any{
+		"title":   title,
+		"content": opts.Content,
+	}
+	if len(opts.Tags) > 0 {
+		payload["tags"] = opts.Tags
+	}
+	if fid := strings.TrimSpace(opts.FolderID); fid != "" {
+		payload["folderId"] = fid
+	}
+	if col := strings.TrimSpace(opts.Color); col != "" {
+		payload["color"] = col
 	}
 	raw, alias, err := c.doJSON(ctx, account, http.MethodPost, "/api/notes", payload)
 	if err != nil {
 		return MemoNote{}, alias, err
 	}
-	var env map[string]any
-	_ = json.Unmarshal(raw, &env)
-	node := env
-	if d, ok := env["data"].(map[string]any); ok {
-		node = d
+	note, err := parseMemoSingleNote(raw)
+	if err != nil {
+		return MemoNote{}, alias, err
 	}
-	note := mapToMemoNote(node)
-	note.Content, note.HasSecrets = MaskSensitiveMemo(note.Title, note.Content, note.Tags)
 	return note, alias, nil
 }
 
 // UpdateNote updates an existing note in MemoStack by ID (PUT /api/notes/:id).
 func (c *MemoClient) UpdateNote(ctx context.Context, account, noteID, title, content string, tags []string) (MemoNote, string, error) {
+	return c.UpdateNoteWithOptions(ctx, account, noteID, MemoNoteWriteOptions{
+		Title:   title,
+		Content: content,
+		Tags:    tags,
+	})
+}
+
+// UpdateNoteWithOptions updates an existing note's text and/or folder, color, pin, and archive metadata.
+func (c *MemoClient) UpdateNoteWithOptions(ctx context.Context, account, noteID string, opts MemoNoteWriteOptions) (MemoNote, string, error) {
 	id := strings.TrimSpace(noteID)
 	if id == "" {
 		return MemoNote{}, "", errors.New("note_id is required")
 	}
 	payload := map[string]any{}
-	if t := strings.TrimSpace(title); t != "" {
+	if t := strings.TrimSpace(opts.Title); t != "" {
 		payload["title"] = t
 	}
-	if strings.TrimSpace(content) != "" {
-		payload["content"] = content
+	if strings.TrimSpace(opts.Content) != "" {
+		payload["content"] = opts.Content
 	}
-	if len(tags) > 0 {
-		payload["tags"] = tags
+	if opts.Tags != nil {
+		payload["tags"] = opts.Tags
+	}
+	if opts.ClearFolder {
+		payload["folderId"] = nil
+	} else if fid := strings.TrimSpace(opts.FolderID); fid != "" {
+		payload["folderId"] = fid
+	}
+	if opts.ClearColor {
+		payload["color"] = nil
+	} else if col := strings.TrimSpace(opts.Color); col != "" {
+		payload["color"] = col
+	}
+	if opts.IsPinned != nil {
+		payload["isPinned"] = *opts.IsPinned
+	}
+	if opts.IsArchived != nil {
+		payload["isArchived"] = *opts.IsArchived
 	}
 	if len(payload) == 0 {
-		return MemoNote{}, "", errors.New("at least one of title, content, or tags is required")
+		return MemoNote{}, "", errors.New("at least one note field to update is required")
 	}
 	raw, alias, err := c.doJSON(ctx, account, http.MethodPut, "/api/notes/"+url.PathEscape(id), payload)
 	if err != nil {
 		return MemoNote{}, alias, err
 	}
-	var env map[string]any
-	_ = json.Unmarshal(raw, &env)
-	node := env
-	if d, ok := env["data"].(map[string]any); ok {
-		node = d
-	} else if n, ok := env["note"].(map[string]any); ok {
-		node = n
+	note, err := parseMemoSingleNote(raw)
+	if err != nil {
+		return MemoNote{}, alias, err
 	}
-	note := mapToMemoNote(node)
-	note.Content, note.HasSecrets = MaskSensitiveMemo(note.Title, note.Content, note.Tags)
 	return note, alias, nil
+}
+
+// DeleteNote soft-deletes a MemoStack note to Trash (DELETE /api/notes/:id).
+// Sensitive/credential notes are refused unless allowSensitive is explicitly true.
+func (c *MemoClient) DeleteNote(ctx context.Context, account, noteID string, allowSensitive bool) (MemoNote, string, error) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return MemoNote{}, "", errors.New("note_id is required")
+	}
+	note, alias, err := c.GetNote(ctx, account, id)
+	if err != nil {
+		return MemoNote{}, alias, err
+	}
+	if note.HasSecrets && !allowSensitive {
+		return MemoNote{}, alias, fmt.Errorf("từ chối xóa note nhạy cảm/chứa credentials %q (%s); chỉ xóa khi truyền allow_sensitive=true", note.Title, id)
+	}
+	if _, delAlias, err := c.doJSON(ctx, account, http.MethodDelete, "/api/notes/"+url.PathEscape(id), nil); err != nil {
+		return MemoNote{}, delAlias, err
+	} else if delAlias != "" {
+		alias = delAlias
+	}
+	return note, alias, nil
+}
+
+// RestoreNote restores a soft-deleted note from MemoStack Trash (PATCH /api/notes/:id/restore).
+func (c *MemoClient) RestoreNote(ctx context.Context, account, noteID string) (MemoNote, string, error) {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return MemoNote{}, "", errors.New("note_id is required")
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPatch, "/api/notes/"+url.PathEscape(id)+"/restore", nil)
+	if err != nil {
+		return MemoNote{}, alias, err
+	}
+	note, err := parseMemoSingleNote(raw)
+	if err != nil {
+		return MemoNote{}, alias, err
+	}
+	return note, alias, nil
+}
+
+// MoveNotesToFolder moves one or more notes into folderID (or removes from folders when folderID is empty).
+func (c *MemoClient) MoveNotesToFolder(ctx context.Context, account string, noteIDs []string, folderID string) (int, string, error) {
+	seen := make(map[string]struct{}, len(noteIDs))
+	ids := make([]string, 0, len(noteIDs))
+	for _, rawID := range noteIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return 0, "", errors.New("at least one valid note_id is required")
+	}
+	var folderVal any
+	if fid := strings.TrimSpace(folderID); fid != "" {
+		folderVal = fid
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPatch, "/api/notes/move", map[string]any{
+		"noteIds":  ids,
+		"folderId": folderVal,
+	})
+	if err != nil {
+		return 0, alias, err
+	}
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err == nil {
+		if d, ok := env["data"].(map[string]any); ok {
+			if cnt, ok := extractJSONInt(d["modifiedCount"]); ok {
+				return cnt, alias, nil
+			}
+		}
+		if cnt, ok := extractJSONInt(env["modifiedCount"]); ok {
+			return cnt, alias, nil
+		}
+	}
+	return len(ids), alias, nil
+}
+
+// ListFolders lists MemoStack folders/categories (GET /api/folders).
+func (c *MemoClient) ListFolders(ctx context.Context, account string) ([]MemoFolder, string, error) {
+	raw, alias, err := c.doJSON(ctx, account, http.MethodGet, "/api/folders", nil)
+	if err != nil {
+		return nil, alias, err
+	}
+	return parseMemoFolderList(raw), alias, nil
+}
+
+// CreateFolder creates a MemoStack folder/category (POST /api/folders).
+func (c *MemoClient) CreateFolder(ctx context.Context, account, name, color, icon string) (MemoFolder, string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return MemoFolder{}, "", errors.New("folder name is required")
+	}
+	payload := map[string]any{"name": trimmed}
+	if col := strings.TrimSpace(color); col != "" {
+		if !memoHexColorRegex.MatchString(col) {
+			return MemoFolder{}, "", errors.New("color must match hex format #RRGGBB")
+		}
+		payload["color"] = col
+	}
+	if ic := strings.TrimSpace(icon); ic != "" {
+		payload["icon"] = ic
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPost, "/api/folders", payload)
+	if err != nil {
+		return MemoFolder{}, alias, err
+	}
+	folder, err := parseMemoSingleFolder(raw)
+	if err != nil {
+		return MemoFolder{}, alias, err
+	}
+	return folder, alias, nil
+}
+
+// UpdateFolder renames or changes color/icon of a MemoStack folder (PUT /api/folders/:id).
+func (c *MemoClient) UpdateFolder(ctx context.Context, account, folderID, name, color, icon string) (MemoFolder, string, error) {
+	id := strings.TrimSpace(folderID)
+	if id == "" {
+		return MemoFolder{}, "", errors.New("folder_id is required")
+	}
+	payload := map[string]any{}
+	if n := strings.TrimSpace(name); n != "" {
+		payload["name"] = n
+	}
+	if col := strings.TrimSpace(color); col != "" {
+		if !memoHexColorRegex.MatchString(col) {
+			return MemoFolder{}, "", errors.New("color must match hex format #RRGGBB")
+		}
+		payload["color"] = col
+	}
+	if ic := strings.TrimSpace(icon); ic != "" {
+		payload["icon"] = ic
+	}
+	if len(payload) == 0 {
+		return MemoFolder{}, "", errors.New("at least one of name, color, or icon is required")
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPut, "/api/folders/"+url.PathEscape(id), payload)
+	if err != nil {
+		return MemoFolder{}, alias, err
+	}
+	folder, err := parseMemoSingleFolder(raw)
+	if err != nil {
+		return MemoFolder{}, alias, err
+	}
+	return folder, alias, nil
+}
+
+// DeleteFolder deletes a MemoStack folder by ID (DELETE /api/folders/:id).
+func (c *MemoClient) DeleteFolder(ctx context.Context, account, folderID string) (string, error) {
+	id := strings.TrimSpace(folderID)
+	if id == "" {
+		return "", errors.New("folder_id is required")
+	}
+	_, alias, err := c.doJSON(ctx, account, http.MethodDelete, "/api/folders/"+url.PathEscape(id), nil)
+	return alias, err
 }
 
 // FindRelatedNotes checks existing MemoStack notes for close title/content matches
@@ -732,21 +981,132 @@ func mapToMemoNote(m map[string]any) MemoNote {
 			tags = append(tags, ts)
 		}
 	}
-	var folder string
-	if fm, ok := m["folderId"].(map[string]any); ok {
-		folder, _ = fm["name"].(string)
+	var folder, folderID string
+	switch fv := m["folderId"].(type) {
+	case map[string]any:
+		folder, _ = fv["name"].(string)
+		folderID, _ = fv["_id"].(string)
+		if folderID == "" {
+			folderID, _ = fv["id"].(string)
+		}
+	case string:
+		folderID = fv
 	}
+	color, _ := m["color"].(string)
+	isPinned, _ := m["isPinned"].(bool)
+	isArchived, _ := m["isArchived"].(bool)
 	webURL := MemoStackFrontendURL
 	if id != "" {
 		webURL = fmt.Sprintf("%s/notes/%s", MemoStackFrontendURL, id)
 	}
 	return MemoNote{
-		ID:        id,
-		Title:     title,
-		Content:   content,
-		Tags:      tags,
-		Folder:    folder,
-		UpdatedAt: updatedAt,
-		WebURL:    webURL,
+		ID:         id,
+		Title:      title,
+		Content:    content,
+		Tags:       tags,
+		Folder:     folder,
+		FolderID:   folderID,
+		Color:      color,
+		IsPinned:   isPinned,
+		IsArchived: isArchived,
+		UpdatedAt:  updatedAt,
+		WebURL:     webURL,
+	}
+}
+
+func parseMemoSingleNote(raw []byte) (MemoNote, error) {
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return MemoNote{}, err
+	}
+	node := env
+	if d, ok := env["data"].(map[string]any); ok {
+		node = d
+	} else if n, ok := env["note"].(map[string]any); ok {
+		node = n
+	}
+	note := mapToMemoNote(node)
+	note.Content, note.HasSecrets = MaskSensitiveMemo(note.Title, note.Content, note.Tags)
+	return note, nil
+}
+
+func extractJSONInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func parseMemoSingleFolder(raw []byte) (MemoFolder, error) {
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return MemoFolder{}, err
+	}
+	node := env
+	if d, ok := env["data"].(map[string]any); ok {
+		node = d
+	} else if f, ok := env["folder"].(map[string]any); ok {
+		node = f
+	}
+	return mapToMemoFolder(node), nil
+}
+
+func parseMemoFolderList(raw []byte) []MemoFolder {
+	var env any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+	var arr []any
+	switch x := env.(type) {
+	case []any:
+		arr = x
+	case map[string]any:
+		if a, ok := x["data"].([]any); ok {
+			arr = a
+		} else if a, ok := x["folders"].([]any); ok {
+			arr = a
+		} else if dm, ok := x["data"].(map[string]any); ok {
+			if a, ok := dm["folders"].([]any); ok {
+				arr = a
+			}
+		}
+	}
+	out := make([]MemoFolder, 0, len(arr))
+	for _, item := range arr {
+		if mp, ok := item.(map[string]any); ok {
+			out = append(out, mapToMemoFolder(mp))
+		}
+	}
+	return out
+}
+
+func mapToMemoFolder(m map[string]any) MemoFolder {
+	id, _ := m["_id"].(string)
+	if id == "" {
+		id, _ = m["id"].(string)
+	}
+	name, _ := m["name"].(string)
+	color, _ := m["color"].(string)
+	icon, _ := m["icon"].(string)
+	updatedAt, _ := m["updatedAt"].(string)
+	if updatedAt == "" {
+		updatedAt, _ = m["updated_at"].(string)
+	}
+	notesCount, _ := extractJSONInt(m["notesCount"])
+	order, _ := extractJSONInt(m["order"])
+	return MemoFolder{
+		ID:         id,
+		Name:       name,
+		Color:      color,
+		Icon:       icon,
+		NotesCount: notesCount,
+		Order:      order,
+		UpdatedAt:  updatedAt,
 	}
 }
