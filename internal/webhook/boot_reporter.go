@@ -211,9 +211,9 @@ func (s *Server) reportBootSnapshot(ctx context.Context, bootChannelID string, s
 		return
 	}
 
-	statusLine := "[OK] Toàn bộ Harness, Tailscale, Nginx, Cloudflare Tunnel, DB và Docker đã sẵn sàng."
+	statusLine := "Toàn bộ dịch vụ và Docker đã sẵn sàng."
 	if len(snap.DownList) > 0 {
-		statusLine = fmt.Sprintf("[WARN] Sau %ds chờ vẫn còn %d mục chưa sẵn sàng: %s (dùng /np-unlock để điều khiển từ xa tại đây).", int(bootWaitMax.Seconds()), len(snap.DownList), errSummary)
+		statusLine = fmt.Sprintf("Cần kiểm tra (%d mục chưa sẵn sàng sau %ds chờ): %s (dùng /np-unlock để điều khiển từ xa).", len(snap.DownList), int(bootWaitMax.Seconds()), errSummary)
 	}
 
 	prefs := s.store.GetOutputStylePrefs(ctx)
@@ -242,6 +242,27 @@ func formatBootReportMessage(rowID int64, detectedAt string, uptimeSec int64, st
 	return formatBootReportMessageWithMeta(rowID, detectedAt, uptimeSec, "", statusLine, tunnels, svcPairs, nil, prefs)
 }
 
+func countBootPairs(pairs []string, okState string) (ready int, total int, degraded []string) {
+	for _, p := range pairs {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		total++
+		name, state, ok := strings.Cut(p, "=")
+		if !ok {
+			degraded = append(degraded, p)
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(state), okState) {
+			ready++
+		} else {
+			degraded = append(degraded, fmt.Sprintf("%s (%s)", strings.TrimSpace(name), strings.TrimSpace(state)))
+		}
+	}
+	return ready, total, degraded
+}
+
 func formatBootReportMessageWithMeta(
 	rowID int64,
 	detectedAt string,
@@ -251,73 +272,61 @@ func formatBootReportMessageWithMeta(
 	tunnels map[string]string,
 	svcPairs []string,
 	dockerPairs []string,
-	prefs store.OutputStylePrefs,
+	_ store.OutputStylePrefs,
 ) string {
-	routerLine := ""
-	routerRow := ""
-	if r := strings.TrimSpace(tunnels["9router"]); r != "" {
-		routerLine = "\n- 9Router URL: " + r
-		routerRow = "\n9Router URL      | " + r
+	svcReady, svcTotal, svcDegraded := countBootPairs(svcPairs, "active")
+	dkReady, dkTotal, dkDegraded := countBootPairs(dockerPairs, "up")
+	degraded := append(svcDegraded, dkDegraded...)
+
+	var sb strings.Builder
+	if len(degraded) > 0 {
+		sb.WriteString(fmt.Sprintf("⚠️ **Homeserver vừa khởi động lại** (lần #%d)\n", rowID))
+	} else {
+		sb.WriteString(fmt.Sprintf("🚀 **Homeserver vừa khởi động lại** (lần #%d)\n", rowID))
 	}
-	causeLine := ""
-	causeRow := ""
+	sb.WriteString(fmt.Sprintf("> Thời điểm: **%s** · Uptime **%ds**\n", strings.TrimSpace(detectedAt), uptimeSec))
 	if c := strings.TrimSpace(shutdownCause); c != "" {
-		causeLine = fmt.Sprintf("\n- Lần tắt trước: `%s`", c)
-		causeRow = fmt.Sprintf("\nLần tắt trước    | %s", c)
-	}
-	dockerLine := ""
-	dockerRow := ""
-	if len(dockerPairs) > 0 {
-		dockerLine = fmt.Sprintf("\n- Docker: `%s`", strings.Join(dockerPairs, " | "))
-		dockerRow = fmt.Sprintf("\nDocker           | %s", trimRunes(strings.Join(dockerPairs, " | "), 56))
+		sb.WriteString(fmt.Sprintf("> Lần tắt trước: %s\n", c))
 	}
 
-	if prefs.NoTables {
-		return textutil.LimitDiscordLinkEmbeds(fmt.Sprintf(
-			"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
-				"- Thời điểm phát hiện: `%s` | Uptime: `%ds`%s\n"+
-				"- Trạng thái: %s\n"+
-				"- WaveLink URL: %s\n"+
-				"- MemoStack URL: %s\n"+
-				"- NodePilot URL: %s%s\n"+
-				"- Services: `%s`%s",
-			rowID,
-			detectedAt,
-			uptimeSec,
-			causeLine,
-			statusLine,
-			tunnels["wavelink"],
-			tunnels["memostack"],
-			tunnels["nodepilot"],
-			routerLine,
-			strings.Join(svcPairs, " | "),
-			dockerLine,
-		), 1)
+	var readyParts []string
+	if svcTotal > 0 {
+		readyParts = append(readyParts, fmt.Sprintf("**%d/%d** dịch vụ", svcReady, svcTotal))
 	}
-	return textutil.LimitDiscordLinkEmbeds(fmt.Sprintf(
-		"**[FXZ harness] Báo cáo Khởi động `homeserver310306` (`boot #%d`)**\n"+
-			"- Thời điểm phát hiện: `%s` | Uptime: `%ds`\n"+
-			"- Trạng thái: %s\n"+
-			"```text\n"+
-			"Dịch vụ / Tunnel | Giá trị\n"+
-			"-----------------+----------------------------------------------------------%s\n"+
-			"WaveLink URL     | %s\n"+
-			"MemoStack URL    | %s\n"+
-			"NodePilot URL    | %s%s\n"+
-			"Services         | %s%s\n"+
-			"```",
-		rowID,
-		detectedAt,
-		uptimeSec,
-		statusLine,
-		causeRow,
-		tunnels["wavelink"],
-		tunnels["memostack"],
-		tunnels["nodepilot"],
-		routerRow,
-		trimRunes(strings.Join(svcPairs, " | "), 56),
-		dockerRow,
-	), 1)
+	if dkTotal > 0 {
+		readyParts = append(readyParts, fmt.Sprintf("**%d/%d** Docker", dkReady, dkTotal))
+	}
+	if len(degraded) == 0 && len(readyParts) > 0 {
+		sb.WriteString(fmt.Sprintf("> Trạng thái: Sẵn sàng (%s)\n", strings.Join(readyParts, " · ")))
+	} else {
+		if len(readyParts) > 0 {
+			sb.WriteString(fmt.Sprintf("> Trạng thái: %s (%s)\n", strings.TrimSpace(statusLine), strings.Join(readyParts, " · ")))
+		} else {
+			sb.WriteString(fmt.Sprintf("> Trạng thái: %s\n", strings.TrimSpace(statusLine)))
+		}
+		if len(degraded) > 0 {
+			sb.WriteString(fmt.Sprintf("> Cần kiểm tra: %s\n", strings.Join(degraded, ", ")))
+		}
+	}
+
+	var links []string
+	if u := strings.TrimSpace(tunnels["wavelink"]); u != "" {
+		links = append(links, "- WaveLink: "+u)
+	}
+	if u := strings.TrimSpace(tunnels["memostack"]); u != "" {
+		links = append(links, "- MemoStack: "+u)
+	}
+	if u := strings.TrimSpace(tunnels["nodepilot"]); u != "" {
+		links = append(links, "- NodePilot: "+u)
+	}
+	if u := strings.TrimSpace(tunnels["9router"]); u != "" {
+		links = append(links, "- 9Router: "+u)
+	}
+	if len(links) > 0 {
+		sb.WriteString("\nTruy cập nhanh:\n")
+		sb.WriteString(strings.Join(links, "\n"))
+	}
+	return textutil.LimitDiscordLinkEmbeds(strings.TrimRight(sb.String(), "\n"), 1)
 }
 
 func readUptimeSeconds() int64 {

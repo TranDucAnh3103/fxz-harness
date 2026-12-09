@@ -3,6 +3,8 @@ package webhook
 import (
 	"context"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -90,38 +92,90 @@ func (s *Server) pollQuotaOnce(ctx context.Context, nr *mcpeco.NineRouterClient,
 	}
 }
 
-func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location, prefs store.OutputStylePrefs) string {
+func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location, _ store.OutputStylePrefs) string {
 	if loc == nil {
 		loc = time.FixedZone("ICT", 7*3600)
 	}
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("**[FXZ harness] Cảnh báo Quota 9Router (%d model chạm ngưỡng)**\n", len(alerts)))
-	if prefs.NoTables {
-		for _, a := range alerts {
-			lvl := "[WARN]"
-			if a.StatusTier == "red" {
-				lvl = "[CRIT]"
-			}
-			resetDisp := formatResetICT(a.ResetAt, loc)
-			sb.WriteString(fmt.Sprintf("- `%s` `%s` / `%s` — Còn lại: `%.0f%%` | Reset: `%s` (ICT)\n",
-				lvl, strings.TrimSpace(a.Provider), strings.TrimSpace(a.ModelID), a.RemainingPct, resetDisp))
-		}
-	} else {
-		sb.WriteString("```text\n")
-		sb.WriteString("Mức    | Provider    | Model                     | Còn lại | Reset (ICT)\n")
-		sb.WriteString("-------+-------------+---------------------------+---------+----------------\n")
-		for _, a := range alerts {
-			lvl := "[WARN]"
-			if a.StatusTier == "red" {
-				lvl = "[CRIT]"
-			}
-			resetDisp := formatResetICT(a.ResetAt, loc)
-			sb.WriteString(fmt.Sprintf("%-6s | %-11s | %-25s | %6.0f%% | %s\n",
-				lvl, trimRunes(a.Provider, 11), trimRunes(a.ModelID, 25), a.RemainingPct, resetDisp))
-		}
-		sb.WriteString("```\n")
+	type quotaPoolGroup struct {
+		provider     string
+		statusTier   string
+		remainingPct int
+		resetDisp    string
+		models       []string
 	}
-	sb.WriteString("Gõ `/quota` để xem chi tiết toàn bộ model hoặc thêm tài khoản/provider trên 9Router.")
+	groupsByKey := make(map[string]*quotaPoolGroup)
+	var groups []*quotaPoolGroup
+	hasRed := false
+
+	for _, a := range alerts {
+		prov := mcpeco.FormatProviderLabel(a.Provider)
+		tier := strings.ToLower(strings.TrimSpace(a.StatusTier))
+		if tier == "red" {
+			hasRed = true
+		}
+		pct := int(math.Round(a.RemainingPct))
+		resetDisp := formatResetICT(a.ResetAt, loc)
+		key := fmt.Sprintf("%s|%s|%d|%s", strings.ToLower(prov), tier, pct, resetDisp)
+		g, ok := groupsByKey[key]
+		if !ok {
+			g = &quotaPoolGroup{
+				provider:     prov,
+				statusTier:   tier,
+				remainingPct: pct,
+				resetDisp:    resetDisp,
+			}
+			groupsByKey[key] = g
+			groups = append(groups, g)
+		}
+		g.models = append(g.models, strings.TrimSpace(a.ModelID))
+	}
+
+	sort.Slice(groups, func(i, j int) bool {
+		ri := groups[i].statusTier == "red"
+		rj := groups[j].statusTier == "red"
+		if ri != rj {
+			return ri
+		}
+		if groups[i].remainingPct != groups[j].remainingPct {
+			return groups[i].remainingPct < groups[j].remainingPct
+		}
+		if groups[i].provider != groups[j].provider {
+			return groups[i].provider < groups[j].provider
+		}
+		return groups[i].resetDisp < groups[j].resetDisp
+	})
+
+	var sb strings.Builder
+	if hasRed {
+		sb.WriteString("🔴 **Cảnh báo Quota 9Router (sắp cạn)**\n\n")
+	} else {
+		sb.WriteString("⚠️ **Cảnh báo Quota 9Router**\n\n")
+	}
+
+	for idx, g := range groups {
+		statusText := "Mức thấp"
+		if g.statusTier == "red" {
+			statusText = "Sắp hết"
+		}
+		resetPart := ""
+		if strings.TrimSpace(g.resetDisp) != "" {
+			resetPart = fmt.Sprintf(" · Reset **%s**", g.resetDisp)
+		}
+		if len(g.models) == 1 {
+			sb.WriteString(fmt.Sprintf("> **%s** · %s — Còn **%d%%** (%s)%s\n",
+				g.provider, mcpeco.HumanizeQuotaModelName(g.models[0]), g.remainingPct, statusText, resetPart))
+		} else {
+			summary := mcpeco.SummarizeQuotaModels(g.models, 6)
+			sb.WriteString(fmt.Sprintf("> **%s** — Còn **%d%%** (%s)%s\n",
+				g.provider, g.remainingPct, statusText, resetPart))
+			sb.WriteString(fmt.Sprintf("> Nhóm %d model dùng chung: %s\n", len(g.models), summary))
+		}
+		if idx < len(groups)-1 {
+			sb.WriteString("\n")
+		}
+	}
+
+	sb.WriteString("\nGõ `/quota` để xem chi tiết toàn bộ tài khoản.")
 	return sb.String()
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -208,6 +209,149 @@ func (c *NineRouterClient) FetchAllQuotas(ctx context.Context) ([]QuotaStatusIte
 	return out, nil
 }
 
+// FormatProviderLabel returns a clean human-readable provider display name.
+func FormatProviderLabel(provider string) string {
+	p := strings.TrimSpace(provider)
+	switch strings.ToLower(p) {
+	case "antigravity":
+		return "Antigravity"
+	case "openai":
+		return "OpenAI"
+	case "claude", "anthropic":
+		return "Claude"
+	case "gemini", "google":
+		return "Gemini"
+	case "github", "copilot":
+		return "GitHub Copilot"
+	case "deepseek":
+		return "DeepSeek"
+	case "qwen":
+		return "Qwen"
+	case "groq":
+		return "Groq"
+	case "openrouter":
+		return "OpenRouter"
+	case "":
+		return "Provider"
+	default:
+		parts := strings.FieldsFunc(p, func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+		for i, part := range parts {
+			if len(part) > 0 {
+				parts[i] = strings.ToUpper(part[:1]) + part[1:]
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+}
+
+var quotaModelTierSuffixes = []string{
+	"-xhigh", "-high", "-medium", "-low", "-lite", "-mini", "-pro", "-max",
+	"_xhigh", "_high", "_medium", "_low", "_lite", "_mini", "_pro", "_max",
+}
+
+// HumanizeQuotaModelName converts a raw model slug (e.g. "gemini-3.1-flash-image") into a clean display name.
+func HumanizeQuotaModelName(modelID string) string {
+	raw := strings.TrimSpace(modelID)
+	if raw == "" {
+		return "Unknown"
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+	for i, part := range parts {
+		lower := strings.ToLower(part)
+		switch lower {
+		case "gpt", "o1", "o3", "o4", "ai", "api":
+			parts[i] = strings.ToUpper(lower)
+		default:
+			if len(part) > 0 {
+				parts[i] = strings.ToUpper(part[:1]) + part[1:]
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func quotaModelFamilyBase(modelID string) (string, bool) {
+	s := strings.TrimSpace(modelID)
+	lower := strings.ToLower(s)
+	for _, suf := range quotaModelTierSuffixes {
+		if strings.HasSuffix(lower, suf) && len(s) > len(suf) {
+			return s[:len(s)-len(suf)], true
+		}
+	}
+	return s, false
+}
+
+// SummarizeQuotaModels collapses model variants sharing a family prefix (e.g. -high/-low/-medium)
+// into concise human-readable labels, capping at maxGroups entries.
+func SummarizeQuotaModels(modelIDs []string, maxGroups int) string {
+	if maxGroups <= 0 {
+		maxGroups = 6
+	}
+	seen := make(map[string]struct{}, len(modelIDs))
+	uniq := make([]string, 0, len(modelIDs))
+	for _, m := range modelIDs {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		if _, ok := seen[m]; ok {
+			continue
+		}
+		seen[m] = struct{}{}
+		uniq = append(uniq, m)
+	}
+	sort.Strings(uniq)
+	if len(uniq) == 0 {
+		return ""
+	}
+	if len(uniq) == 1 {
+		return HumanizeQuotaModelName(uniq[0])
+	}
+
+	type familyBucket struct {
+		base    string
+		members []string
+	}
+	buckets := make(map[string]*familyBucket)
+	var keys []string
+	for _, m := range uniq {
+		base, hasTier := quotaModelFamilyBase(m)
+		key := strings.ToLower(m)
+		if hasTier {
+			key = "fam:" + strings.ToLower(base)
+		}
+		b, ok := buckets[key]
+		if !ok {
+			b = &familyBucket{base: base}
+			buckets[key] = b
+			keys = append(keys, key)
+		}
+		b.members = append(b.members, m)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		bi, bj := buckets[keys[i]], buckets[keys[j]]
+		if len(bi.members) != len(bj.members) {
+			return len(bi.members) > len(bj.members)
+		}
+		return strings.ToLower(bi.base) < strings.ToLower(bj.base)
+	})
+
+	labels := make([]string, 0, len(keys))
+	for _, k := range keys {
+		b := buckets[k]
+		if len(b.members) >= 2 {
+			labels = append(labels, fmt.Sprintf("%s (%d)", HumanizeQuotaModelName(b.base), len(b.members)))
+		} else {
+			labels = append(labels, HumanizeQuotaModelName(b.members[0]))
+		}
+	}
+	if len(labels) > maxGroups {
+		extra := len(labels) - maxGroups
+		labels = append(labels[:maxGroups], fmt.Sprintf("và +%d nhóm khác", extra))
+	}
+	return strings.Join(labels, ", ")
+}
+
 // CompactQuotaSummary returns a token-efficient summary (always <3.5 KB) so router_get_quota stays inline without artifact spill.
 func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[string]any {
 	type acctSummary struct {
@@ -220,8 +364,20 @@ func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[strin
 		EarliestRst  string   `json:"earliest_reset,omitempty"`
 		NotableItems []string `json:"notable,omitempty"`
 	}
+	type poolSummary struct {
+		Provider      string  `json:"provider"`
+		Account       string  `json:"account,omitempty"`
+		RemainingPct  float64 `json:"remaining_pct"`
+		Tier          string  `json:"tier"`
+		ResetAt       string  `json:"reset_at,omitempty"`
+		ModelCount    int     `json:"model_count"`
+		ModelsSummary string  `json:"models_summary"`
+		rawModels     []string
+	}
 	byAcct := make(map[string]*acctSummary)
 	var order []string
+	byPool := make(map[string]*poolSummary)
+	var poolOrder []string
 	var lowModels []map[string]any
 	for _, it := range items {
 		key := it.Provider + ":" + it.Account
@@ -261,14 +417,50 @@ func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[strin
 				"reset_at":      it.ResetAt,
 			})
 		}
+
+		roundedPct := int(math.Round(it.RemainingPct))
+		poolKey := fmt.Sprintf("%s|%s|%d|%s|%s", strings.ToLower(strings.TrimSpace(it.Provider)), strings.TrimSpace(it.Account), roundedPct, it.StatusTier, strings.TrimSpace(it.ResetAt))
+		p, ok := byPool[poolKey]
+		if !ok {
+			p = &poolSummary{
+				Provider:     FormatProviderLabel(it.Provider),
+				Account:      strings.TrimSpace(it.Account),
+				RemainingPct: float64(roundedPct),
+				Tier:         it.StatusTier,
+				ResetAt:      strings.TrimSpace(it.ResetAt),
+			}
+			byPool[poolKey] = p
+			poolOrder = append(poolOrder, poolKey)
+		}
+		p.ModelCount++
+		p.rawModels = append(p.rawModels, it.ModelID)
 	}
 	sort.Strings(order)
 	accounts := make([]*acctSummary, 0, len(order))
 	for _, k := range order {
 		accounts = append(accounts, byAcct[k])
 	}
+	pools := make([]*poolSummary, 0, len(poolOrder))
+	for _, k := range poolOrder {
+		p := byPool[k]
+		p.ModelsSummary = SummarizeQuotaModels(p.rawModels, 5)
+		pools = append(pools, p)
+	}
+	sort.Slice(pools, func(i, j int) bool {
+		if pools[i].RemainingPct != pools[j].RemainingPct {
+			return pools[i].RemainingPct < pools[j].RemainingPct
+		}
+		if pools[i].Provider != pools[j].Provider {
+			return pools[i].Provider < pools[j].Provider
+		}
+		return pools[i].Account < pools[j].Account
+	})
+	if len(pools) > 12 {
+		pools = pools[:12]
+	}
 	return map[string]any{
 		"total_entries": len(items),
+		"pools":         pools,
 		"accounts":      accounts,
 		"low_models":    lowModels,
 		"dashboard_url": dashboardURL,

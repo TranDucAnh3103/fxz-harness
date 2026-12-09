@@ -93,21 +93,43 @@ func TestFormatBootReportMessageWithMetaIncludesShutdownCauseAndDocker(t *testin
 		"2026-12-09 22:15:00 ICT",
 		48,
 		"Mất điện đột ngột / Crash (unclean power loss)",
-		"[OK] All ready",
+		"Toàn bộ dịch vụ và Docker đã sẵn sàng.",
 		tunnels,
 		[]string{"9router=active", "tailscaled=active"},
 		[]string{"wavelink-backend=up", "homeserver-watchtower=up"},
 		store.OutputStylePrefs{NoTables: true},
 	)
 	for _, want := range []string{
-		"boot #5",
+		"lần #5",
 		"unclean power loss",
-		"9router=active | tailscaled=active",
-		"wavelink-backend=up | homeserver-watchtower=up",
+		"**2/2** dịch vụ",
+		"**2/2** Docker",
 		"https://api-wavelink.stephen.id.vn",
+		"<https://api-memostack.stephen.id.vn>",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("expected %q in formatted boot report, got:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "[FXZ harness]") {
+		t.Fatalf("boot report must not contain [FXZ harness], got:\n%s", msg)
+	}
+
+	// Degraded case lists only degraded items
+	degMsg := formatBootReportMessageWithMeta(
+		6,
+		"2026-12-09 22:20:00 ICT",
+		60,
+		"",
+		"Cần kiểm tra",
+		tunnels,
+		[]string{"9router=active", "hscc-api=activating"},
+		[]string{"wavelink-backend=up", "memostack-api=unhealthy"},
+		store.OutputStylePrefs{NoTables: true},
+	)
+	for _, want := range []string{"Cần kiểm tra:", "hscc-api (activating)", "memostack-api (unhealthy)"} {
+		if !strings.Contains(degMsg, want) {
+			t.Fatalf("expected %q in degraded boot report, got:\n%s", want, degMsg)
 		}
 	}
 }

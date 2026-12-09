@@ -10,25 +10,57 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
-func TestWatcherFormattersRespectNoTablesPreference(t *testing.T) {
+func TestWatcherFormattersCleanAndGrouped(t *testing.T) {
 	loc := time.FixedZone("ICT", 7*3600)
 	noTable := store.OutputStylePrefs{NoTables: true}
 	withTable := store.OutputStylePrefs{NoTables: false}
 
-	// 1. Quota watcher
+	// 1. Quota watcher — 13 antigravity models sharing the same pool -> 1 grouped block (plus a red pool rendered first)
 	alerts := []mcpeco.QuotaStatusItem{
-		{Provider: "antigravity", ModelID: "gemini_weekly", RemainingPct: 0, ResetAt: "2026-12-06T05:15:00Z", StatusTier: "red"},
+		{Provider: "antigravity", ModelID: "gemini-3.1-flash-image", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-carbon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-carbon-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-carbon-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-xhigh", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-neon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-neon-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-neon-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini-4-neon-xhigh", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", ModelID: "gemini_session", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
 	}
-	qList := formatQuotaAlertMessage(alerts, loc, noTable)
-	if strings.Contains(qList, "```text") || strings.Contains(qList, "---+---") {
-		t.Fatalf("expected list-only quota alert without ASCII table, got:\n%s", qList)
+	for _, prefs := range []store.OutputStylePrefs{noTable, withTable} {
+		qMsg := formatQuotaAlertMessage(alerts, loc, prefs)
+		for _, forbidden := range []string{"[FXZ harness]", "[WARN]", "[CRIT]", "```text", "---+---"} {
+			if strings.Contains(qMsg, forbidden) {
+				t.Fatalf("quota alert must not contain %q, got:\n%s", forbidden, qMsg)
+			}
+		}
+		for _, want := range []string{
+			"**Antigravity** — Còn **44%** (Mức thấp)",
+			"Reset **02:23 10/12**",
+			"Nhóm 13 model dùng chung:",
+			"Gemini 4 Hydrogen (4)",
+			"Gemini 4 Neon (4)",
+			"Gemini 4 Carbon (3)",
+		} {
+			if !strings.Contains(qMsg, want) {
+				t.Fatalf("expected %q in grouped quota alert, got:\n%s", want, qMsg)
+			}
+		}
 	}
-	if !strings.Contains(qList, "`[CRIT]` `antigravity` / `gemini_weekly`") || !strings.Contains(qList, "12:15 06/12") {
-		t.Fatalf("unexpected quota alert content:\n%s", qList)
-	}
-	qTable := formatQuotaAlertMessage(alerts, loc, withTable)
-	if !strings.Contains(qTable, "```text") || !strings.Contains(qTable, "---+---") {
-		t.Fatalf("expected ASCII table when NoTables=false, got:\n%s", qTable)
+
+	// Mixed tiers: red pool renders before yellow pool.
+	mixedAlerts := append(append([]mcpeco.QuotaStatusItem{}, alerts...),
+		mcpeco.QuotaStatusItem{Provider: "openai", ModelID: "gpt-5-mini", RemainingPct: 10, ResetAt: "2026-12-09T18:00:00Z", StatusTier: "red"},
+	)
+	mixedMsg := formatQuotaAlertMessage(mixedAlerts, loc, noTable)
+	redIdx := strings.Index(mixedMsg, "**OpenAI**")
+	yellowIdx := strings.Index(mixedMsg, "**Antigravity**")
+	if redIdx == -1 || yellowIdx == -1 || redIdx > yellowIdx {
+		t.Fatalf("expected red OpenAI pool before yellow Antigravity pool, got:\n%s", mixedMsg)
 	}
 
 	// 2. YouTube watcher
@@ -38,10 +70,12 @@ func TestWatcherFormattersRespectNoTablesPreference(t *testing.T) {
 		{VideoID: "vid3", Title: "Video 3", Status: "failed", Error: "401 unauthorized"},
 	}
 	yList := formatYouTubeSyncMessage(ytItems, noTable)
-	if strings.Contains(yList, "```text") || strings.Contains(yList, "---+---") {
-		t.Fatalf("expected list-only YouTube sync message, got:\n%s", yList)
+	for _, forbidden := range []string{"[FXZ harness]", "[OK]", "[SKIP]", "[ERR]", "```text", "---+---"} {
+		if strings.Contains(yList, forbidden) {
+			t.Fatalf("YouTube message must not contain %q, got:\n%s", forbidden, yList)
+		}
 	}
-	if !strings.Contains(yList, "`[OK]` **Video 1**") || !strings.Contains(yList, "`[ERR]` **Video 3**") || !strings.Contains(yList, "401 unauthorized") {
+	if !strings.Contains(yList, "**Video 1** — Đã nhập") || !strings.Contains(yList, "**Video 3** — Lỗi: `401 unauthorized`") {
 		t.Fatalf("unexpected YouTube list content:\n%s", yList)
 	}
 	if strings.Contains(yList, "<https://wavelink-audio-app.zhost.education/player/1>") || !strings.Contains(yList, "https://wavelink-audio-app.zhost.education/player/1") {
@@ -53,10 +87,6 @@ func TestWatcherFormattersRespectNoTablesPreference(t *testing.T) {
 	if !strings.Contains(yList, "<"+mcpeco.WaveLinkFrontendURL+">") {
 		t.Fatalf("expected footer link to be wrapped without embed card, got:\n%s", yList)
 	}
-	yTable := formatYouTubeSyncMessage(ytItems, withTable)
-	if !strings.Contains(yTable, "```text") {
-		t.Fatalf("expected ASCII table when NoTables=false, got:\n%s", yTable)
-	}
 
 	// 3. Boot reporter
 	tunnels := map[string]string{
@@ -64,18 +94,16 @@ func TestWatcherFormattersRespectNoTablesPreference(t *testing.T) {
 		"memostack": "https://ms.example",
 		"nodepilot": "https://np.example",
 	}
-	bList := formatBootReportMessage(1, "2026-12-06 12:00:00 ICT", 42, "[OK] All good", tunnels, []string{"9router=active"}, noTable)
-	if strings.Contains(bList, "```text") || strings.Contains(bList, "---+---") {
-		t.Fatalf("expected list-only boot report, got:\n%s", bList)
+	bList := formatBootReportMessage(1, "2026-12-06 12:00:00 ICT", 42, "All good", tunnels, []string{"9router=active"}, noTable)
+	for _, forbidden := range []string{"[FXZ harness]", "[OK]", "[WARN]", "```text", "---+---"} {
+		if strings.Contains(bList, forbidden) {
+			t.Fatalf("boot report must not contain %q, got:\n%s", forbidden, bList)
+		}
 	}
-	if !strings.Contains(bList, "- WaveLink URL: https://wl.example") ||
-		!strings.Contains(bList, "- MemoStack URL: <https://ms.example>") ||
-		!strings.Contains(bList, "- NodePilot URL: <https://np.example>") {
+	if !strings.Contains(bList, "- WaveLink: https://wl.example") ||
+		!strings.Contains(bList, "- MemoStack: <https://ms.example>") ||
+		!strings.Contains(bList, "- NodePilot: <https://np.example>") {
 		t.Fatalf("unexpected boot report list content:\n%s", bList)
-	}
-	bTable := formatBootReportMessage(1, "2026-12-06 12:00:00 ICT", 42, "[OK] All good", tunnels, []string{"9router=active"}, withTable)
-	if !strings.Contains(bTable, "```text") {
-		t.Fatalf("expected ASCII table when NoTables=false, got:\n%s", bTable)
 	}
 }
 
@@ -93,7 +121,7 @@ func TestHealthWatcherFormatsCPUAndDiskWithoutLoadOrSlash(t *testing.T) {
 	}
 
 	issues := evaluateHealthIssues(v)
-	if len(issues) != 1 || !strings.Contains(issues[0], "Disk cao: `87.6%`") {
+	if len(issues) != 1 || !strings.Contains(issues[0], "Disk gần đầy: **87.6%**") {
 		t.Fatalf("expected clean Disk alert issue, got %+v", issues)
 	}
 	if strings.Contains(issues[0], "Ổ đĩa") || strings.Contains(issues[0], "'/'") || strings.Contains(issues[0], "`/`") {
@@ -103,10 +131,13 @@ func TestHealthWatcherFormatsCPUAndDiskWithoutLoadOrSlash(t *testing.T) {
 	alertMsg := formatHealthAlertMessage(v, issues)
 	recMsg := formatHealthRecoveryMessage(v)
 	for _, msg := range []string{alertMsg, recMsg} {
-		if !strings.Contains(msg, "CPU: `24.5%`") {
+		if strings.Contains(msg, "[FXZ harness]") {
+			t.Fatalf("health message must not contain [FXZ harness]:\n%s", msg)
+		}
+		if !strings.Contains(msg, "CPU **24.5%**") {
 			t.Fatalf("expected CPU percentage in message, got:\n%s", msg)
 		}
-		if !strings.Contains(msg, "Disk: `255.0 / 291.0 GiB (87.6%)`") {
+		if !strings.Contains(msg, "Disk **255.0 / 291.0 GiB (87.6%)**") {
 			t.Fatalf("expected clean Disk readout in message, got:\n%s", msg)
 		}
 		if strings.Contains(msg, "Load:") || strings.Contains(msg, "Disk `/`") || strings.Contains(msg, "'/'") {
