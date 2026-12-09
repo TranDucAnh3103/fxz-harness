@@ -193,8 +193,8 @@ if [[ "${KEY_STDIN}" == "true" ]]; then
   [[ -d "${SHM_BASE}" && -w "${SHM_BASE}" ]] || SHM_BASE="/tmp"
   TEMP_KEY_FILE="$(mktemp "${SHM_BASE}/.infra-age-key.XXXXXX")"
   chmod 600 "${TEMP_KEY_FILE}"
-  cat > "${TEMP_KEY_FILE}"
-  if ! grep -q '^AGE-SECRET-KEY-1' "${TEMP_KEY_FILE}"; then
+  sed '1s/^\xef\xbb\xbf//' | tr -d '\r' | grep -oE 'AGE-SECRET-KEY-1[A-Za-z0-9]+' | head -n1 > "${TEMP_KEY_FILE}" || true
+  if [[ ! -s "${TEMP_KEY_FILE}" ]]; then
     echo "ERROR: Không đọc được khóa AGE-SECRET-KEY-1... hợp lệ từ stdin." >&2
     exit 1
   fi
