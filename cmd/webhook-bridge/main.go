@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,10 +31,16 @@ func main() {
 	vaultDir := flag.String("vault-dir", envOr("FXZ_VAULT_DIR", "/opt/harness-agent/secrets"), "Encrypted vault directory")
 	announceVer := flag.String("announce-release", "", "Post release notes for tag version (e.g. v0.4.0) to #thong-bao and exit")
 	notesFile := flag.String("notes-file", "", "Optional markdown/text release notes file for --announce-release")
+	importBackupKey := flag.Bool("import-backup-key-stdin", false, "Read AGE-SECRET-KEY-1... from stdin, store AES-256-GCM encrypted in vault.enc, and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("webhook-bridge %s (%s)\n", version.Version, version.GitCommit)
+		return
+	}
+
+	if *importBackupKey {
+		runImportBackupKeyStdin(*vaultDir)
 		return
 	}
 
@@ -241,4 +248,27 @@ func runReleaseAnnounce(ctx context.Context, st *store.Store, notifier *webhook.
 		os.Exit(1)
 	}
 	fmt.Printf("Announced release %s to channel %s\n", ver, chID)
+}
+
+func runImportBackupKeyStdin(vaultDir string) {
+	if err := importBackupKeyFromReader(vaultDir, os.Stdin); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		os.Exit(1)
+	}
+	fmt.Println("Backup Age private key encrypted and stored in vault.enc")
+}
+
+func importBackupKeyFromReader(vaultDir string, r io.Reader) error {
+	v, err := vault.Open(vaultDir)
+	if err != nil {
+		return fmt.Errorf("open vault %s: %w", vaultDir, err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(r, 16*1024))
+	if err != nil {
+		return fmt.Errorf("read stdin: %w", err)
+	}
+	if err := v.SetBackupAgeKey(string(raw)); err != nil {
+		return fmt.Errorf("store backup age key: %w", err)
+	}
+	return nil
 }
