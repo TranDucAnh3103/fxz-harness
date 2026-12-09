@@ -520,3 +520,57 @@ func TestMemoClientUpdateContentSafetyAndFolderResolve(t *testing.T) {
 		t.Fatalf("expected CreateFolder to return existing folder without POST, err=%v f=%+v postCalls=%d", err, f, postFolderCalls)
 	}
 }
+
+func TestMemoClientChunksAndMergeRedaction(t *testing.T) {
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("JWT_SECRET=test-jwt-secret-key\n"), 0o600); err != nil {
+		t.Fatalf("write env: %v", err)
+	}
+	t.Setenv("MEMOSTACK_ENV_FILE", envPath)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/notes/chunks":
+			_, _ = w.Write([]byte(`{"data":{"chunks":[{"chunkType":"title_group","groupKey":"title:docker","label":"docker","chunkIndex":1,"capacity":10,"noteCount":2,"totalGroupNotes":2,"isFull":false,"isMergeCandidate":true,"items":[{"noteId":"n1","title":"Docker Setup v1","tags":["devops"],"contentLength":120,"preview":"PORT=8080\nAPI_KEY: sk-secretvalue1234567890"}]}]}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/notes/chunks/merge":
+			_, _ = w.Write([]byte(`{"data":{"dryRun":true,"mergedTitle":"Docker Setup","mergedTags":["devops"],"mergedContentPreview":"API_KEY: sk-secretvalue1234567890"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	v, err := vault.Open(filepath.Join(dir, "vault"))
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	if err := v.UpsertMemoAccountLocalJWT("main", "owner@example.com", "6ae6b59a275ea1bd25f24a30", ts.URL, true); err != nil {
+		t.Fatalf("UpsertMemoAccountLocalJWT: %v", err)
+	}
+	client := NewMemoClient(v)
+
+	chunks, _, err := client.GetNoteChunks(context.Background(), "main", MemoChunkQuery{
+		Type:                "title_group",
+		OnlyMergeCandidates: true,
+	})
+	if err != nil || len(chunks) != 1 || !chunks[0].IsMergeCandidate {
+		t.Fatalf("unexpected GetNoteChunks: chunks=%+v err=%v", chunks, err)
+	}
+	if !chunks[0].Items[0].HasSecrets || strings.Contains(chunks[0].Items[0].Preview, "sk-secretvalue1234567890") {
+		t.Fatalf("expected secret masked in chunk item preview: %+v", chunks[0].Items[0])
+	}
+
+	mergeRes, _, err := client.MergeNoteChunk(context.Background(), "main", MemoMergeOptions{
+		GroupKey: "title:docker",
+		Type:     "title_group",
+		DryRun:   true,
+	})
+	if err != nil {
+		t.Fatalf("MergeNoteChunk failed: %v", err)
+	}
+	prev, _ := mergeRes["mergedContentPreview"].(string)
+	if strings.Contains(prev, "sk-secretvalue1234567890") {
+		t.Fatalf("expected secret masked in merge preview: %q", prev)
+	}
+}

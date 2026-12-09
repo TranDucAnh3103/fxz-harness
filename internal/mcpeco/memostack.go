@@ -786,6 +786,285 @@ func (c *MemoClient) DeleteFolder(ctx context.Context, account, folderID string)
 	return alias, err
 }
 
+// MemoChunkItem represents a compact denormalized note entry inside a MemoStack chunk.
+type MemoChunkItem struct {
+	NoteID        string   `json:"note_id"`
+	Title         string   `json:"title"`
+	Tags          []string `json:"tags,omitempty"`
+	FolderID      string   `json:"folder_id,omitempty"`
+	FolderName    string   `json:"folder_name,omitempty"`
+	IsPinned      bool     `json:"is_pinned,omitempty"`
+	Order         int      `json:"order,omitempty"`
+	ContentLength int      `json:"content_length"`
+	Preview       string   `json:"preview,omitempty"`
+	HasSecrets    bool     `json:"has_secrets,omitempty"`
+	UpdatedAt     string   `json:"updated_at,omitempty"`
+}
+
+// MemoChunk represents a 10-note grouped chunk indexed by folder, tag, or similar title in MemoStack.
+type MemoChunk struct {
+	ChunkType        string          `json:"chunk_type"`
+	GroupKey         string          `json:"group_key"`
+	Label            string          `json:"label"`
+	ChunkIndex       int             `json:"chunk_index"`
+	Capacity         int             `json:"capacity"`
+	NoteCount        int             `json:"note_count"`
+	TotalGroupNotes  int             `json:"total_group_notes"`
+	IsFull           bool            `json:"is_full"`
+	IsMergeCandidate bool            `json:"is_merge_candidate"`
+	Items            []MemoChunkItem `json:"items"`
+}
+
+// MemoChunkQuery filters pre-indexed chunks returned by GET /api/notes/chunks.
+type MemoChunkQuery struct {
+	Type                string
+	GroupKey            string
+	Query               string
+	OnlyMergeCandidates bool
+	Sort                string
+	Order               string
+	Limit               int
+}
+
+// MemoMergeOptions controls dry-run preview or execution of POST /api/notes/chunks/merge.
+type MemoMergeOptions struct {
+	GroupKey         string
+	Type             string
+	NoteIDs          []string
+	TargetNoteID     string
+	Title            string
+	FolderID         string
+	Tags             []string
+	ArchiveOriginals bool
+	DeleteOriginals  bool
+	DryRun           bool
+}
+
+func redactChunkItems(items []any) []MemoChunkItem {
+	out := make([]MemoChunkItem, 0, len(items))
+	for _, rawIt := range items {
+		m, ok := rawIt.(map[string]any)
+		if !ok {
+			continue
+		}
+		nid, _ := m["noteId"].(string)
+		if nid == "" {
+			nid, _ = m["note_id"].(string)
+		}
+		title, _ := m["title"].(string)
+		preview, _ := m["preview"].(string)
+		var tags []string
+		if rawTags, ok := m["tags"].([]any); ok {
+			for _, t := range rawTags {
+				if ts, ok := t.(string); ok && ts != "" {
+					tags = append(tags, ts)
+				}
+			}
+		}
+		maskedPrev, hasSec := MaskSensitiveMemo(title, preview, tags)
+		fid, _ := m["folderId"].(string)
+		fname, _ := m["folderName"].(string)
+		pinned, _ := m["isPinned"].(bool)
+		orderVal, _ := extractJSONInt(m["order"])
+		clen, _ := extractJSONInt(m["contentLength"])
+		upd, _ := m["updatedAt"].(string)
+		out = append(out, MemoChunkItem{
+			NoteID:        nid,
+			Title:         title,
+			Tags:          tags,
+			FolderID:      fid,
+			FolderName:    fname,
+			IsPinned:      pinned,
+			Order:         orderVal,
+			ContentLength: clen,
+			Preview:       maskedPrev,
+			HasSecrets:    hasSec,
+			UpdatedAt:     upd,
+		})
+	}
+	return out
+}
+
+// GetNoteChunks queries MemoStack's pre-indexed folder/tag/similar-title chunks (GET /api/notes/chunks) with secret redaction.
+func (c *MemoClient) GetNoteChunks(ctx context.Context, account string, opts MemoChunkQuery) ([]MemoChunk, string, error) {
+	q := url.Values{}
+	if t := strings.TrimSpace(opts.Type); t != "" {
+		q.Set("type", t)
+	}
+	if gk := strings.TrimSpace(opts.GroupKey); gk != "" {
+		q.Set("groupKey", gk)
+	}
+	if s := strings.TrimSpace(opts.Query); s != "" {
+		q.Set("search", s)
+	}
+	if opts.OnlyMergeCandidates {
+		q.Set("onlyMergeCandidates", "true")
+	}
+	if opts.Sort != "" {
+		q.Set("sort", opts.Sort)
+	}
+	if opts.Order != "" {
+		q.Set("order", opts.Order)
+	}
+	limit := opts.Limit
+	if limit <= 0 || limit > 40 {
+		limit = 15
+	}
+	q.Set("limit", fmt.Sprintf("%d", limit))
+
+	raw, alias, err := c.doJSON(ctx, account, http.MethodGet, "/api/notes/chunks?"+q.Encode(), nil)
+	if err != nil {
+		return nil, alias, err
+	}
+	var env map[string]any
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, alias, fmt.Errorf("decode memostack chunks: %w", err)
+	}
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		data = env
+	}
+	rawChunks, _ := data["chunks"].([]any)
+	out := make([]MemoChunk, 0, len(rawChunks))
+	for _, rc := range rawChunks {
+		cm, ok := rc.(map[string]any)
+		if !ok {
+			continue
+		}
+		ct, _ := cm["chunkType"].(string)
+		gk, _ := cm["groupKey"].(string)
+		lbl, _ := cm["label"].(string)
+		cidx, _ := extractJSONInt(cm["chunkIndex"])
+		capVal, _ := extractJSONInt(cm["capacity"])
+		ncnt, _ := extractJSONInt(cm["noteCount"])
+		tcnt, _ := extractJSONInt(cm["totalGroupNotes"])
+		isFull, _ := cm["isFull"].(bool)
+		isMerge, _ := cm["isMergeCandidate"].(bool)
+		rawItems, _ := cm["items"].([]any)
+		out = append(out, MemoChunk{
+			ChunkType:        ct,
+			GroupKey:         gk,
+			Label:            lbl,
+			ChunkIndex:       cidx,
+			Capacity:         capVal,
+			NoteCount:        ncnt,
+			TotalGroupNotes:  tcnt,
+			IsFull:           isFull,
+			IsMergeCandidate: isMerge,
+			Items:            redactChunkItems(rawItems),
+		})
+	}
+	return out, alias, nil
+}
+
+// RebuildNoteChunks rebuilds MemoStack's folder/tag/similar-title chunks (POST /api/notes/chunks/rebuild).
+func (c *MemoClient) RebuildNoteChunks(ctx context.Context, account string, chunkSize int) (map[string]any, string, error) {
+	payload := map[string]any{}
+	if chunkSize > 0 {
+		payload["chunkSize"] = chunkSize
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPost, "/api/notes/chunks/rebuild", payload)
+	if err != nil {
+		return nil, alias, err
+	}
+	var env map[string]any
+	_ = json.Unmarshal(raw, &env)
+	if data, ok := env["data"].(map[string]any); ok {
+		return data, alias, nil
+	}
+	return env, alias, nil
+}
+
+// SortNoteChunk sorts notes inside a MemoStack chunk and optionally persists order (POST /api/notes/chunks/sort).
+func (c *MemoClient) SortNoteChunk(ctx context.Context, account, chunkType, groupKey, sortBy, order string, persistOrder bool) (map[string]any, string, error) {
+	if strings.TrimSpace(groupKey) == "" {
+		return nil, "", errors.New("group_key is required")
+	}
+	if strings.TrimSpace(chunkType) == "" {
+		chunkType = "folder"
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPost, "/api/notes/chunks/sort", map[string]any{
+		"type":         chunkType,
+		"groupKey":     strings.TrimSpace(groupKey),
+		"sortBy":       strings.TrimSpace(sortBy),
+		"order":        strings.TrimSpace(order),
+		"persistOrder": persistOrder,
+	})
+	if err != nil {
+		return nil, alias, err
+	}
+	var env map[string]any
+	_ = json.Unmarshal(raw, &env)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		data = env
+	}
+	if rawItems, ok := data["items"].([]any); ok {
+		data["items"] = redactChunkItems(rawItems)
+	}
+	return data, alias, nil
+}
+
+// MergeNoteChunk previews (dry_run=true) or executes (dry_run=false) merging notes inside a chunk or list (POST /api/notes/chunks/merge).
+func (c *MemoClient) MergeNoteChunk(ctx context.Context, account string, opts MemoMergeOptions) (map[string]any, string, error) {
+	if len(opts.NoteIDs) == 0 && strings.TrimSpace(opts.GroupKey) == "" {
+		return nil, "", errors.New("either group_key or note_ids (>= 2) is required")
+	}
+	payload := map[string]any{
+		"type":             strings.TrimSpace(opts.Type),
+		"groupKey":         strings.TrimSpace(opts.GroupKey),
+		"targetNoteId":     strings.TrimSpace(opts.TargetNoteID),
+		"title":            strings.TrimSpace(opts.Title),
+		"archiveOriginals": opts.ArchiveOriginals,
+		"deleteOriginals":  opts.DeleteOriginals,
+		"dryRun":           opts.DryRun,
+	}
+	if len(opts.NoteIDs) > 0 {
+		payload["noteIds"] = opts.NoteIDs
+	}
+	if fid := strings.TrimSpace(opts.FolderID); fid != "" {
+		resolvedFolderID, err := c.resolveFolderID(ctx, account, fid)
+		if err != nil {
+			return nil, "", err
+		}
+		payload["folderId"] = resolvedFolderID
+	}
+	if len(opts.Tags) > 0 {
+		payload["tags"] = opts.Tags
+	}
+	raw, alias, err := c.doJSON(ctx, account, http.MethodPost, "/api/notes/chunks/merge", payload)
+	if err != nil {
+		return nil, alias, err
+	}
+	var env map[string]any
+	_ = json.Unmarshal(raw, &env)
+	data, _ := env["data"].(map[string]any)
+	if data == nil {
+		data = env
+	}
+	title, _ := data["mergedTitle"].(string)
+	tags, _ := data["mergedTags"].([]any)
+	var tagStrs []string
+	for _, t := range tags {
+		if ts, ok := t.(string); ok {
+			tagStrs = append(tagStrs, ts)
+		}
+	}
+	if prev, ok := data["mergedContentPreview"].(string); ok {
+		masked, hasSec := MaskSensitiveMemo(title, prev, tagStrs)
+		data["mergedContentPreview"] = masked
+		if hasSec {
+			data["has_secrets"] = true
+		}
+	}
+	if nMap, ok := data["note"].(map[string]any); ok {
+		mNote := mapToMemoNote(nMap)
+		mNote.Content, mNote.HasSecrets = MaskSensitiveMemo(mNote.Title, mNote.Content, mNote.Tags)
+		data["note"] = mNote
+	}
+	return data, alias, nil
+}
+
 // FindRelatedNotes checks existing MemoStack notes for close title/content matches
 // so callers can ask the user before accidentally creating duplicate notes.
 func (c *MemoClient) FindRelatedNotes(ctx context.Context, account, title, content string, limit int) ([]MemoNote, string, error) {

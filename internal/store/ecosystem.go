@@ -89,7 +89,7 @@ func (s *Store) WatchPlaylist(ctx context.Context, playlistIDOrURL, title, notif
 	return pid, nil
 }
 
-// UnwatchPlaylist removes a YouTube playlist from monitoring.
+// UnwatchPlaylist removes a YouTube playlist from monitoring along with its chunk tracking state.
 func (s *Store) UnwatchPlaylist(ctx context.Context, playlistIDOrURL string) (string, bool, error) {
 	pid, err := NormalizePlaylistID(playlistIDOrURL)
 	if err != nil {
@@ -99,6 +99,7 @@ func (s *Store) UnwatchPlaylist(ctx context.Context, playlistIDOrURL string) (st
 	if err != nil {
 		return "", false, fmt.Errorf("unwatch playlist %s: %w", pid, err)
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM yt_playlist_chunks WHERE playlist_id = ?`, pid)
 	n, err := res.RowsAffected()
 	return pid, n > 0, err
 }
