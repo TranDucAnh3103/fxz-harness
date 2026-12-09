@@ -301,3 +301,164 @@ func TestSyncYouTubePlaylistsDetailed_DuplicatesDoNotConsumeBudgetAndReportsPend
 		t.Fatalf("unexpected report counts: %+v", report)
 	}
 }
+
+func TestSyncYouTubePlaylistsDetailed_Chunk10SkipAndGrowth(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	st, err := store.Open(ctx, filepath.Join(tmp, "chunk-sync.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	v, err := vault.Open(filepath.Join(tmp, "vault"))
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+	if err := v.SetYouTubeClient("cid", "csec"); err != nil {
+		t.Fatalf("SetYouTubeClient: %v", err)
+	}
+	if err := v.SetYouTubeRefreshToken("rtok", "StephenYT"); err != nil {
+		t.Fatalf("SetYouTubeRefreshToken: %v", err)
+	}
+
+	var playlistSize atomic.Int32
+	playlistSize.Store(8)
+
+	ytServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"yt-access-chunk"}`))
+		case "/playlistItems":
+			n := int(playlistSize.Load())
+			items := make([]map[string]any, 0, n)
+			for i := 1; i <= n; i++ {
+				vid := fmt.Sprintf("cv-%02d", i)
+				items = append(items, map[string]any{
+					"snippet": map[string]any{
+						"title":                  fmt.Sprintf("Chunk Track %02d", i),
+						"videoOwnerChannelTitle": "Channel",
+					},
+					"contentDetails": map[string]any{"videoId": vid},
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ytServer.Close()
+
+	oldTokURL, oldAPIBase := youtubeOAuthTokenURL, youtubeAPIBaseURL
+	youtubeOAuthTokenURL = ytServer.URL + "/token"
+	youtubeAPIBaseURL = ytServer.URL
+	defer func() {
+		youtubeOAuthTokenURL = oldTokURL
+		youtubeAPIBaseURL = oldAPIBase
+	}()
+
+	var catalogCalls atomic.Int32
+	var importedOrder []string
+	var nextAudioID int64 = 500
+	wlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_, _ = w.Write([]byte(`{"token":"wl-jwt-chunk"}`))
+		case "/api/v1/audios":
+			catalogCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/api/v1/audios/import-youtube":
+			var req struct {
+				URL string `json:"url"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			vid := strings.TrimPrefix(req.URL, "https://www.youtube.com/watch?v=")
+			importedOrder = append(importedOrder, vid)
+			nextAudioID++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"duplicate": false,
+					"audio": map[string]any{
+						"id":    nextAudioID,
+						"title": "Imported " + vid,
+						"tags":  []string{"chunk"},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wlServer.Close()
+
+	if err := v.SetWaveLinkAccount("stephen", "pw", wlServer.URL); err != nil {
+		t.Fatalf("SetWaveLinkAccount: %v", err)
+	}
+	pid, err := st.WatchPlaylist(ctx, "PLchunkSync01", "Chunked Playlist", "chan-1")
+	if err != nil {
+		t.Fatalf("WatchPlaylist: %v", err)
+	}
+
+	oldSpacing := wavelinkImportSpacing
+	wavelinkImportSpacing = 0
+	defer func() { wavelinkImportSpacing = oldSpacing }()
+
+	yt := NewYouTubeClient(v)
+	wl := NewWaveLinkClient(v)
+
+	// Pass 1: 8 videos -> Chunk 1 has 8/10 synced, skip MUST remain false!
+	rep1, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, pid, 20)
+	if err != nil {
+		t.Fatalf("pass 1 failed: %v", err)
+	}
+	if rep1.ImportedCount != 8 || rep1.SkippedChunks != 0 || rep1.SealedChunksThisRun != 0 {
+		t.Fatalf("pass 1 unexpected report: %+v", rep1)
+	}
+	if chunks := rep1.ChunkSummaries[pid]; len(chunks) != 1 || chunks[0].VideoCount != 8 || chunks[0].Skip {
+		t.Fatalf("pass 1 chunk summary unexpected: %+v", chunks)
+	}
+
+	// Pass 1b (no new videos): Chunk 1 stays active (<10), zero new imports and ZERO redundant WaveLink catalog fetch!
+	prevCat := catalogCalls.Load()
+	rep1b, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, pid, 20)
+	if err != nil {
+		t.Fatalf("pass 1b failed: %v", err)
+	}
+	if rep1b.ImportedCount != 0 || rep1b.AlreadyInWaveLink != 8 || catalogCalls.Load() != prevCat {
+		t.Fatalf("pass 1b should skip WaveLink catalog lookup cleanly: cat=%d prev=%d rep=%+v", catalogCalls.Load(), prevCat, rep1b)
+	}
+
+	// Pass 2: Add 2 new videos (cv-09, cv-10) -> fill Chunk 1 -> 10/10 synced -> Chunk 1 seals (skip=true)!
+	playlistSize.Store(10)
+	importedOrder = nil
+	rep2, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, pid, 20)
+	if err != nil {
+		t.Fatalf("pass 2 failed: %v", err)
+	}
+	if rep2.ImportedCount != 2 || rep2.SealedChunksThisRun != 1 || rep2.NewVideosAssigned != 2 {
+		t.Fatalf("pass 2 unexpected report: %+v", rep2)
+	}
+	if chunks := rep2.ChunkSummaries[pid]; len(chunks) != 1 || chunks[0].VideoCount != 10 || chunks[0].SyncedCount != 10 || !chunks[0].Skip {
+		t.Fatalf("pass 2 expected Chunk 1 sealed 10/10: %+v", chunks)
+	}
+
+	// Pass 3: Add 2 more videos (cv-11, cv-12) -> Chunk 1 is skipped (SkippedChunks=1), Chunk 2 holds 2/10 (skip=false).
+	playlistSize.Store(12)
+	importedOrder = nil
+	rep3, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, pid, 20)
+	if err != nil {
+		t.Fatalf("pass 3 failed: %v", err)
+	}
+	if rep3.SkippedChunks != 1 || rep3.ActiveChunks != 1 || rep3.ImportedCount != 2 || len(importedOrder) != 2 {
+		t.Fatalf("pass 3 unexpected report (importedOrder=%v): %+v", importedOrder, rep3)
+	}
+	if importedOrder[0] != "cv-11" || importedOrder[1] != "cv-12" {
+		t.Fatalf("pass 3 importedOrder = %v, want [cv-11 cv-12]", importedOrder)
+	}
+	if chunks := rep3.ChunkSummaries[pid]; len(chunks) != 2 || !chunks[0].Skip || chunks[1].VideoCount != 2 || chunks[1].Skip {
+		t.Fatalf("pass 3 chunk summaries unexpected: %+v", chunks)
+	}
+}

@@ -496,6 +496,136 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 		},
 	})
 
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_chunks",
+		Description: "Search, list, rebuild, or sort MemoStack 10-note chunks grouped by folder, tag, or similar note titles for fast lookup and deduplication.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"account":               map[string]any{"type": "string"},
+				"action":                map[string]any{"type": "string", "enum": []string{"list", "search", "rebuild", "sort"}},
+				"type":                  map[string]any{"type": "string", "enum": []string{"all", "folder", "tag", "title_group"}},
+				"query":                 map[string]any{"type": "string"},
+				"group_key":             map[string]any{"type": "string"},
+				"only_merge_candidates": map[string]any{"type": "boolean"},
+				"sort_by":               map[string]any{"type": "string", "enum": []string{"updatedAt", "createdAt", "title", "contentLength", "isPinned", "order", "totalGroupNotes", "noteCount", "label"}},
+				"order":                 map[string]any{"type": "string", "enum": []string{"asc", "desc"}},
+				"persist_order":         map[string]any{"type": "boolean", "description": "When action=sort, persist sorted note order back to MongoDB."},
+				"limit":                 map[string]any{"type": "integer"},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			var in struct {
+				Account             string `json:"account"`
+				Action              string `json:"action"`
+				Type                string `json:"type"`
+				Query               string `json:"query"`
+				GroupKey            string `json:"group_key"`
+				OnlyMergeCandidates bool   `json:"only_merge_candidates"`
+				SortBy              string `json:"sort_by"`
+				Order               string `json:"order"`
+				PersistOrder        bool   `json:"persist_order"`
+				Limit               int    `json:"limit"`
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return "", fmt.Errorf("invalid arguments: %w", err)
+				}
+			}
+			switch strings.ToLower(strings.TrimSpace(in.Action)) {
+			case "rebuild":
+				res, alias, err := memo.RebuildNoteChunks(ctx, in.Account, 10)
+				if err != nil {
+					return "", err
+				}
+				return marshalJSON(map[string]any{"account": alias, "rebuilt": true, "summary": res})
+			case "sort":
+				res, alias, err := memo.SortNoteChunk(ctx, in.Account, in.Type, in.GroupKey, in.SortBy, in.Order, in.PersistOrder)
+				if err != nil {
+					return "", err
+				}
+				return marshalJSON(map[string]any{"account": alias, "sorted": res})
+			default:
+				chunks, alias, err := memo.GetNoteChunks(ctx, in.Account, MemoChunkQuery{
+					Type:                in.Type,
+					GroupKey:            in.GroupKey,
+					Query:               in.Query,
+					OnlyMergeCandidates: in.OnlyMergeCandidates,
+					Sort:                in.SortBy,
+					Order:               in.Order,
+					Limit:               in.Limit,
+				})
+				if err != nil {
+					return "", err
+				}
+				return marshalJSON(map[string]any{"account": alias, "count": len(chunks), "chunks": chunks})
+			}
+		},
+	})
+
+	srv.Register(mcpproto.Tool{
+		Name:        "memo_merge_notes",
+		Description: "Preview (dry_run=true default) or merge >=2 related/similar-title MemoStack notes in a chunk or note_ids list into one unified note.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"account":           map[string]any{"type": "string"},
+				"group_key":         map[string]any{"type": "string"},
+				"type":              map[string]any{"type": "string", "enum": []string{"title_group", "folder", "tag"}},
+				"note_ids":          map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"target_note_id":    map[string]any{"type": "string", "description": "Existing note ID to merge into, or 'new'."},
+				"title":             map[string]any{"type": "string"},
+				"folder_id":         map[string]any{"type": "string"},
+				"tags":              map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"archive_originals": map[string]any{"type": "boolean"},
+				"delete_originals":  map[string]any{"type": "boolean"},
+				"dry_run":           map[string]any{"type": "boolean", "description": "Defaults to true for safe preview before mutating."},
+			},
+		},
+		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+			in := struct {
+				Account          string   `json:"account"`
+				GroupKey         string   `json:"group_key"`
+				Type             string   `json:"type"`
+				NoteIDs          []string `json:"note_ids"`
+				TargetNoteID     string   `json:"target_note_id"`
+				Title            string   `json:"title"`
+				FolderID         string   `json:"folder_id"`
+				Tags             []string `json:"tags"`
+				ArchiveOriginals *bool    `json:"archive_originals"`
+				DeleteOriginals  bool     `json:"delete_originals"`
+				DryRun           *bool    `json:"dry_run"`
+			}{}
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			dryRun := true
+			if in.DryRun != nil {
+				dryRun = *in.DryRun
+			}
+			archiveOrig := true
+			if in.ArchiveOriginals != nil {
+				archiveOrig = *in.ArchiveOriginals
+			}
+			res, alias, err := memo.MergeNoteChunk(ctx, in.Account, MemoMergeOptions{
+				GroupKey:         in.GroupKey,
+				Type:             in.Type,
+				NoteIDs:          in.NoteIDs,
+				TargetNoteID:     in.TargetNoteID,
+				Title:            in.Title,
+				FolderID:         in.FolderID,
+				Tags:             in.Tags,
+				ArchiveOriginals: archiveOrig,
+				DeleteOriginals:  in.DeleteOriginals,
+				DryRun:           dryRun,
+			})
+			if err != nil {
+				return "", err
+			}
+			return marshalJSON(map[string]any{"account": alias, "result": res})
+		},
+	})
+
 	// --- YouTube + WaveLink (8 tools) ---
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_list_my_playlists",
@@ -591,12 +721,18 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_list_watched",
-		Description: "List watched YouTube playlists and recent WaveLink imports.",
+		Description: "List watched YouTube playlists, 10-video sync chunk status, and recent WaveLink imports.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Handler: func(ctx context.Context, _ json.RawMessage) (string, error) {
 			pls, err := st.ListWatchedPlaylists(ctx)
 			if err != nil {
 				return "", err
+			}
+			chunksByPL := make(map[string][]store.PlaylistChunk, len(pls))
+			for _, pl := range pls {
+				if chunks, cErr := st.ListPlaylistChunks(ctx, pl.PlaylistID, false); cErr == nil && len(chunks) > 0 {
+					chunksByPL[pl.PlaylistID] = chunks
+				}
 			}
 			vids, err := st.ListRecentImportedVideos(ctx, 15)
 			if err != nil {
@@ -614,6 +750,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				"youtube_oauth_connected": ytConnected,
 				"youtube_account":         ytLabel,
 				"watched_playlists":       pls,
+				"playlist_chunks":         chunksByPL,
 				"recent_imports":          vids,
 			})
 		},
@@ -621,23 +758,25 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_sync_now",
-		Description: "Scan watched YouTube playlists and import new videos into WaveLink.",
+		Description: "Scan watched YouTube playlists (10-video chunks, skipping sealed 10/10 chunks) and import new videos into WaveLink.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"playlist": map[string]any{"type": "string", "description": "Optional playlist ID/URL"},
+				"playlist":     map[string]any{"type": "string", "description": "Optional playlist ID/URL"},
+				"force_rescan": map[string]any{"type": "boolean", "description": "Set true to reset skip=0 and re-verify sealed 10-video chunks"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
-				Playlist string `json:"playlist"`
+				Playlist    string `json:"playlist"`
+				ForceRescan bool   `json:"force_rescan"`
 			}
 			if len(bytes.TrimSpace(raw)) > 0 {
 				if err := json.Unmarshal(raw, &in); err != nil {
 					return "", fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
-			report, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, in.Playlist, 15)
+			report, err := SyncYouTubePlaylistsWithOptions(ctx, st, yt, wl, in.Playlist, 15, in.ForceRescan)
 			if err != nil && len(report.Results) == 0 {
 				return "", err
 			}
@@ -646,6 +785,11 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				"total_playlist_items":     report.TotalPlaylistItems,
 				"already_in_wavelink":      report.AlreadyInWaveLink,
 				"skipped_unavailable":      report.SkippedUnavailable,
+				"skipped_chunks":           report.SkippedChunks,
+				"active_chunks":            report.ActiveChunks,
+				"sealed_chunks_this_run":   report.SealedChunksThisRun,
+				"new_videos_assigned":      report.NewVideosAssigned,
+				"chunk_summaries":          report.ChunkSummaries,
 				"imported_count":           report.ImportedCount,
 				"duplicate_count":          report.DuplicateCount,
 				"failed_count":             report.FailedCount,
@@ -1090,18 +1234,23 @@ var wavelinkImportSpacing = 6200 * time.Millisecond
 
 // SyncReport provides full diagnostics for a YouTube -> WaveLink playlist sync run.
 type SyncReport struct {
-	PlaylistsScanned       int               `json:"playlists_scanned"`
-	TotalPlaylistItems     int               `json:"total_playlist_items"`
-	AlreadyInWaveLink      int               `json:"already_in_wavelink"`
-	SkippedUnavailable     int               `json:"skipped_unavailable"`
-	ImportedCount          int               `json:"imported_count"`
-	DuplicateCount         int               `json:"duplicate_count"`
-	FailedCount            int               `json:"failed_count"`
-	PendingRemaining       int               `json:"pending_remaining"`
-	ReconciledWithWaveLink bool              `json:"reconciled_with_wavelink"`
-	FetchSources           map[string]string `json:"fetch_sources,omitempty"`
-	PlaylistErrors         []string          `json:"playlist_errors,omitempty"`
-	Results                []SyncResult      `json:"results,omitempty"`
+	PlaylistsScanned       int                              `json:"playlists_scanned"`
+	TotalPlaylistItems     int                              `json:"total_playlist_items"`
+	AlreadyInWaveLink      int                              `json:"already_in_wavelink"`
+	SkippedUnavailable     int                              `json:"skipped_unavailable"`
+	SkippedChunks          int                              `json:"skipped_chunks"`
+	ActiveChunks           int                              `json:"active_chunks"`
+	SealedChunksThisRun    int                              `json:"sealed_chunks_this_run"`
+	NewVideosAssigned      int                              `json:"new_videos_assigned"`
+	ChunkSummaries         map[string][]store.PlaylistChunk `json:"chunk_summaries,omitempty"`
+	ImportedCount          int                              `json:"imported_count"`
+	DuplicateCount         int                              `json:"duplicate_count"`
+	FailedCount            int                              `json:"failed_count"`
+	PendingRemaining       int                              `json:"pending_remaining"`
+	ReconciledWithWaveLink bool                             `json:"reconciled_with_wavelink"`
+	FetchSources           map[string]string                `json:"fetch_sources,omitempty"`
+	PlaylistErrors         []string                         `json:"playlist_errors,omitempty"`
+	Results                []SyncResult                     `json:"results,omitempty"`
 }
 
 // SyncYouTubePlaylists scans watched playlists (or a single playlistFilter) and imports new videos into WaveLink.
@@ -1110,14 +1259,21 @@ func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClien
 	return report.Results, err
 }
 
-// SyncYouTubePlaylistsDetailed scans watched playlists, reconciles against WaveLink's live catalog,
-// and imports missing videos with full diagnostic reporting.
+// SyncYouTubePlaylistsDetailed scans watched playlists in 10-video chunks (skipping sealed 10/10 chunks),
+// reconciles active chunks against WaveLink's live catalog, and imports missing videos.
 func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int) (SyncReport, error) {
+	return SyncYouTubePlaylistsWithOptions(ctx, st, yt, wl, playlistFilter, maxNewImports, false)
+}
+
+// SyncYouTubePlaylistsWithOptions scans watched playlists using persistent 10-video chunks.
+// Set forceRescan=true to temporarily clear chunk skip flags and re-verify against WaveLink catalog.
+func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int, forceRescan bool) (SyncReport, error) {
 	if maxNewImports <= 0 {
 		maxNewImports = 15
 	}
 	report := SyncReport{
-		FetchSources: make(map[string]string),
+		FetchSources:   make(map[string]string),
+		ChunkSummaries: make(map[string][]store.PlaylistChunk),
 	}
 	pls, err := st.ListWatchedPlaylists(ctx)
 	if err != nil {
@@ -1128,11 +1284,19 @@ func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouT
 		filterID, _ = store.NormalizePlaylistID(playlistFilter)
 	}
 
-	existingWL, wlErr := wl.ListAllYouTubeVideoIDs(ctx)
-	if wlErr == nil {
-		report.ReconciledWithWaveLink = true
-	} else {
-		existingWL = make(map[string]int64)
+	var existingWL map[string]int64
+	catalogFetched := false
+	ensureCatalog := func() {
+		if catalogFetched {
+			return
+		}
+		catalogFetched = true
+		if cat, wlErr := wl.ListAllYouTubeVideoIDs(ctx); wlErr == nil {
+			existingWL = cat
+			report.ReconciledWithWaveLink = true
+		} else {
+			existingWL = make(map[string]int64)
+		}
 	}
 
 	attempts := 0
@@ -1147,6 +1311,10 @@ func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouT
 			continue
 		}
 		report.PlaylistsScanned++
+		if forceRescan {
+			_ = st.ResetPlaylistChunkSkips(ctx, pl.PlaylistID)
+		}
+
 		fetchRes, fetchErr := yt.FetchPlaylistItemsDetailed(ctx, pl.PlaylistID, 500)
 		if fetchErr != nil {
 			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, fetchErr))
@@ -1164,94 +1332,170 @@ func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouT
 		if plTitle == "" {
 			plTitle = fetchRes.Title
 		}
-		for _, item := range fetchRes.Items {
-			if report.ReconciledWithWaveLink {
-				if audioID, exists := existingWL[item.VideoID]; exists {
-					report.AlreadyInWaveLink++
-					if already, err := st.IsVideoImported(ctx, item.VideoID); err == nil && !already && audioID > 0 {
-						_ = st.RecordImportedVideo(ctx, store.ImportedVideo{
-							VideoID:         item.VideoID,
-							PlaylistID:      pl.PlaylistID,
-							Title:           item.Title,
-							ChannelTitle:    item.ChannelTitle,
-							WaveLinkAudioID: audioID,
-							Status:          "imported",
-						})
-					}
-					continue
-				}
-			} else {
-				already, err := st.IsVideoImported(ctx, item.VideoID)
-				if err == nil && already {
-					report.AlreadyInWaveLink++
-					continue
-				}
-			}
 
-			if attempts >= maxNewImports || totalCalls >= maxNewImports+20 {
-				report.PendingRemaining++
+		chunkInputs := make([]store.PlaylistChunkItem, 0, len(fetchRes.Items))
+		for _, it := range fetchRes.Items {
+			chunkInputs = append(chunkInputs, store.PlaylistChunkItem{
+				VideoID:      it.VideoID,
+				Title:        it.Title,
+				ChannelTitle: it.ChannelTitle,
+				URL:          it.URL,
+			})
+		}
+		if assigned, err := st.AssignVideosToPlaylistChunks(ctx, pl.PlaylistID, chunkInputs, store.DefaultYTChunkCapacity); err == nil {
+			report.NewVideosAssigned += assigned
+		}
+
+		chunks, err := st.ListPlaylistChunks(ctx, pl.PlaylistID, false)
+		if err != nil {
+			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s chunks: %v", pl.PlaylistID, err))
+			continue
+		}
+
+		for _, ch := range chunks {
+			// Full 10/10 synced chunk with skip=true is skipped immediately in O(1) without querying WaveLink.
+			if ch.Skip && !forceRescan {
+				report.SkippedChunks++
+				report.AlreadyInWaveLink += ch.SyncedCount
 				continue
 			}
 
-			// Space /import-youtube calls to respect WaveLink's 10 req/min rate limit,
-			// subtracting time already spent on the previous import request.
-			if !lastImportStart.IsZero() && wavelinkImportSpacing > 0 {
-				if wait := wavelinkImportSpacing - time.Since(lastImportStart); wait > 0 {
-					select {
-					case <-ctx.Done():
-						return report, ctx.Err()
-					case <-time.After(wait):
+			report.ActiveChunks++
+			chItems, err := st.ListPlaylistChunkItems(ctx, pl.PlaylistID, ch.ChunkIndex)
+			if err != nil {
+				report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s chunk#%d: %v", pl.PlaylistID, ch.ChunkIndex, err))
+				continue
+			}
+
+			needsCatalogCheck := forceRescan
+			if !needsCatalogCheck {
+				for _, it := range chItems {
+					if it.Status != "imported" && it.Status != "duplicate" {
+						needsCatalogCheck = true
+						break
 					}
 				}
 			}
-			lastImportStart = time.Now()
-			totalCalls++
+			if needsCatalogCheck {
+				ensureCatalog()
+			}
 
-			impRes, impErr := wl.ImportYouTube(ctx, item.URL, 0, nil)
-			rec := store.ImportedVideo{
-				VideoID:      item.VideoID,
-				PlaylistID:   pl.PlaylistID,
-				Title:        item.Title,
-				ChannelTitle: item.ChannelTitle,
+			for _, item := range chItems {
+				if !forceRescan && (item.Status == "imported" || item.Status == "duplicate") {
+					report.AlreadyInWaveLink++
+					continue
+				}
+
+				if report.ReconciledWithWaveLink {
+					if audioID, exists := existingWL[item.VideoID]; exists {
+						report.AlreadyInWaveLink++
+						_ = st.UpdatePlaylistChunkItemStatus(ctx, pl.PlaylistID, item.VideoID, "imported", audioID)
+						if already, err := st.IsVideoImported(ctx, item.VideoID); err == nil && !already && audioID > 0 {
+							_ = st.RecordImportedVideo(ctx, store.ImportedVideo{
+								VideoID:         item.VideoID,
+								PlaylistID:      pl.PlaylistID,
+								Title:           item.Title,
+								ChannelTitle:    item.ChannelTitle,
+								WaveLinkAudioID: audioID,
+								Status:          "imported",
+							})
+						}
+						continue
+					}
+				} else {
+					already, err := st.IsVideoImported(ctx, item.VideoID)
+					if err == nil && already {
+						report.AlreadyInWaveLink++
+						_ = st.UpdatePlaylistChunkItemStatus(ctx, pl.PlaylistID, item.VideoID, "imported", item.WaveLinkAudioID)
+						continue
+					}
+				}
+
+				if attempts >= maxNewImports || totalCalls >= maxNewImports+20 {
+					report.PendingRemaining++
+					continue
+				}
+
+				// Space /import-youtube calls to respect WaveLink's 10 req/min rate limit,
+				// subtracting time already spent on the previous import request.
+				if !lastImportStart.IsZero() && wavelinkImportSpacing > 0 {
+					if wait := wavelinkImportSpacing - time.Since(lastImportStart); wait > 0 {
+						select {
+						case <-ctx.Done():
+							return report, ctx.Err()
+						case <-time.After(wait):
+						}
+					}
+				}
+				lastImportStart = time.Now()
+				totalCalls++
+
+				impRes, impErr := wl.ImportYouTube(ctx, item.URL, 0, nil)
+				rec := store.ImportedVideo{
+					VideoID:      item.VideoID,
+					PlaylistID:   pl.PlaylistID,
+					Title:        item.Title,
+					ChannelTitle: item.ChannelTitle,
+				}
+				sr := SyncResult{
+					PlaylistID:    pl.PlaylistID,
+					PlaylistTitle: plTitle,
+					VideoID:       item.VideoID,
+					Title:         item.Title,
+					ChannelTitle:  item.ChannelTitle,
+				}
+				chunkStatus := "failed"
+				var chunkAudioID int64
+				if impErr != nil {
+					rec.Status = "failed"
+					rec.ErrorMsg = impErr.Error()
+					sr.Status = "failed"
+					sr.Error = impErr.Error()
+					attempts++
+					report.FailedCount++
+				} else if impRes.Duplicate {
+					rec.Status = "duplicate"
+					rec.WaveLinkAudioID = impRes.AudioID
+					chunkStatus = "duplicate"
+					chunkAudioID = impRes.AudioID
+					sr.Status = "duplicate"
+					sr.WaveLinkAudioID = impRes.AudioID
+					sr.CategoryName = impRes.CategoryName
+					sr.Tags = impRes.Tags
+					sr.WebURL = impRes.WebURL
+					if existingWL != nil {
+						existingWL[item.VideoID] = impRes.AudioID
+					}
+					report.DuplicateCount++
+				} else {
+					rec.Status = "imported"
+					rec.WaveLinkAudioID = impRes.AudioID
+					chunkStatus = "imported"
+					chunkAudioID = impRes.AudioID
+					sr.Status = "imported"
+					sr.WaveLinkAudioID = impRes.AudioID
+					sr.CategoryName = impRes.CategoryName
+					sr.Tags = impRes.Tags
+					sr.WebURL = impRes.WebURL
+					if existingWL != nil {
+						existingWL[item.VideoID] = impRes.AudioID
+					}
+					attempts++
+					report.ImportedCount++
+				}
+				_ = st.UpdatePlaylistChunkItemStatus(ctx, pl.PlaylistID, item.VideoID, chunkStatus, chunkAudioID)
+				_ = st.RecordImportedVideo(ctx, rec)
+				report.Results = append(report.Results, sr)
 			}
-			sr := SyncResult{
-				PlaylistID:    pl.PlaylistID,
-				PlaylistTitle: plTitle,
-				VideoID:       item.VideoID,
-				Title:         item.Title,
-				ChannelTitle:  item.ChannelTitle,
+
+			updatedCh, recErr := st.RecomputePlaylistChunkState(ctx, pl.PlaylistID, ch.ChunkIndex)
+			if recErr == nil && !ch.Skip && updatedCh.Skip {
+				report.SealedChunksThisRun++
 			}
-			if impErr != nil {
-				rec.Status = "failed"
-				rec.ErrorMsg = impErr.Error()
-				sr.Status = "failed"
-				sr.Error = impErr.Error()
-				attempts++
-				report.FailedCount++
-			} else if impRes.Duplicate {
-				rec.Status = "duplicate"
-				rec.WaveLinkAudioID = impRes.AudioID
-				sr.Status = "duplicate"
-				sr.WaveLinkAudioID = impRes.AudioID
-				sr.CategoryName = impRes.CategoryName
-				sr.Tags = impRes.Tags
-				sr.WebURL = impRes.WebURL
-				existingWL[item.VideoID] = impRes.AudioID
-				report.DuplicateCount++
-			} else {
-				rec.Status = "imported"
-				rec.WaveLinkAudioID = impRes.AudioID
-				sr.Status = "imported"
-				sr.WaveLinkAudioID = impRes.AudioID
-				sr.CategoryName = impRes.CategoryName
-				sr.Tags = impRes.Tags
-				sr.WebURL = impRes.WebURL
-				existingWL[item.VideoID] = impRes.AudioID
-				attempts++
-				report.ImportedCount++
-			}
-			_ = st.RecordImportedVideo(ctx, rec)
-			report.Results = append(report.Results, sr)
+		}
+
+		if finalChunks, err := st.ListPlaylistChunks(ctx, pl.PlaylistID, false); err == nil {
+			report.ChunkSummaries[pl.PlaylistID] = finalChunks
 		}
 	}
 	return report, nil

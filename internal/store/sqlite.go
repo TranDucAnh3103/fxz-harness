@@ -100,6 +100,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{version: 3, file: "003_adaptive_memory.sql"},
 		{version: 4, file: "004_ecosystem.sql"},
 		{version: 5, file: "005_static_facts.sql"},
+		{version: 6, file: "006_yt_sync_chunks.sql"},
 	}
 	for _, st := range steps {
 		var applied int

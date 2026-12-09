@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -96,5 +97,85 @@ func TestEcosystemStorePlaylistsBootsQuotaAndReleases(t *testing.T) {
 	rel2, err := st.TryClaimReleaseAnnouncement(ctx, "v0.4.0")
 	if err != nil || rel2 {
 		t.Fatalf("expected duplicate release claim false")
+	}
+}
+
+func TestPlaylistChunking10VideosRule(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "chunks.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	pid, err := st.WatchPlaylist(ctx, "PLchunkTest01", "Chunk Test", "chan-1")
+	if err != nil {
+		t.Fatalf("WatchPlaylist: %v", err)
+	}
+
+	makeItems := func(start, end int) []PlaylistChunkItem {
+		var list []PlaylistChunkItem
+		for i := start; i <= end; i++ {
+			list = append(list, PlaylistChunkItem{
+				VideoID: fmt.Sprintf("v-%02d", i),
+				Title:   fmt.Sprintf("Track %02d", i),
+			})
+		}
+		return list
+	}
+
+	// 1. Assign 8 videos -> Chunk 1 has 8 items, even if all 8 synced, skip MUST remain false.
+	assigned, err := st.AssignVideosToPlaylistChunks(ctx, pid, makeItems(1, 8), DefaultYTChunkCapacity)
+	if err != nil || assigned != 8 {
+		t.Fatalf("AssignVideos(1..8) got %d err=%v", assigned, err)
+	}
+	for i := 1; i <= 8; i++ {
+		if err := st.UpdatePlaylistChunkItemStatus(ctx, pid, fmt.Sprintf("v-%02d", i), "imported", int64(100+i)); err != nil {
+			t.Fatalf("UpdatePlaylistChunkItemStatus: %v", err)
+		}
+	}
+	ch1, err := st.RecomputePlaylistChunkState(ctx, pid, 1)
+	if err != nil {
+		t.Fatalf("RecomputePlaylistChunkState: %v", err)
+	}
+	if ch1.VideoCount != 8 || ch1.SyncedCount != 8 || ch1.Skip {
+		t.Fatalf("8/8 chunk must NOT be skipped yet: %+v", ch1)
+	}
+
+	// 2. Add 3 more videos (9, 10, 11): 9 and 10 fill Chunk 1; 11 creates Chunk 2!
+	assigned, err = st.AssignVideosToPlaylistChunks(ctx, pid, makeItems(1, 11), DefaultYTChunkCapacity)
+	if err != nil || assigned != 3 {
+		t.Fatalf("AssignVideos(1..11) got %d want 3 err=%v", assigned, err)
+	}
+	chunks, err := st.ListPlaylistChunks(ctx, pid, false)
+	if err != nil || len(chunks) != 2 {
+		t.Fatalf("expected 2 chunks, got %+v err=%v", chunks, err)
+	}
+	if chunks[0].ChunkIndex != 1 || chunks[0].VideoCount != 10 || chunks[0].Skip {
+		t.Fatalf("chunk 1 before 9,10 sync unexpected: %+v", chunks[0])
+	}
+	if chunks[1].ChunkIndex != 2 || chunks[1].VideoCount != 1 || chunks[1].Skip {
+		t.Fatalf("chunk 2 unexpected: %+v", chunks[1])
+	}
+
+	// 3. Sync v-09 as imported, v-10 as failed -> Chunk 1 still skip=false (9/10).
+	_ = st.UpdatePlaylistChunkItemStatus(ctx, pid, "v-09", "imported", 109)
+	_ = st.UpdatePlaylistChunkItemStatus(ctx, pid, "v-10", "failed", 0)
+	ch1, err = st.RecomputePlaylistChunkState(ctx, pid, 1)
+	if err != nil || ch1.SyncedCount != 9 || ch1.Skip {
+		t.Fatalf("chunk 1 with 1 failed must NOT skip: %+v err=%v", ch1, err)
+	}
+
+	// 4. Retry v-10 as duplicate (already in WaveLink) -> 10/10 synced -> Chunk 1 sealed (skip=true)!
+	_ = st.UpdatePlaylistChunkItemStatus(ctx, pid, "v-10", "duplicate", 110)
+	ch1, err = st.RecomputePlaylistChunkState(ctx, pid, 1)
+	if err != nil || ch1.SyncedCount != 10 || !ch1.Skip {
+		t.Fatalf("chunk 1 10/10 must be sealed (skip=true): %+v err=%v", ch1, err)
+	}
+
+	// 5. ListPlaylistChunks(onlyActive=true) returns only Chunk 2.
+	active, err := st.ListPlaylistChunks(ctx, pid, true)
+	if err != nil || len(active) != 1 || active[0].ChunkIndex != 2 {
+		t.Fatalf("expected only chunk 2 active, got %+v err=%v", active, err)
 	}
 }
