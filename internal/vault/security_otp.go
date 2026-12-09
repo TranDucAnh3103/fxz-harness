@@ -492,6 +492,7 @@ func (v *Vault) SecuritySummary() (map[string]any, error) {
 		"otp_locked_until":         otpLockedUntil,
 		"gmail_otp_linked":         gmailLinked,
 		"gmail_otp_email_masked":   gmailEmail,
+		"backup_key_configured":    strings.TrimSpace(p.BackupAgePrivateKey) != "",
 		"vault_encryption":         "AES-256-GCM",
 		"ipc_transport_encryption": "AES-256-GCM + anti-replay",
 	}, nil

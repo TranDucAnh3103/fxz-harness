@@ -34,6 +34,9 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/security/otp-request", s.withInternalAuth(s.handleSecurityOTPRequest))
 	mux.HandleFunc("POST /internal/security/reset-pin-otp", s.withInternalAuth(s.handleSecurityResetPINWithOTP))
 	mux.HandleFunc("POST /internal/security/change-pin-otp", s.withInternalAuth(s.handleSecurityChangePINWithOTP))
+	mux.HandleFunc("POST /internal/backup/list", s.withInternalAuth(s.handleBackupList))
+	mux.HandleFunc("POST /internal/backup/set-key", s.withInternalAuth(s.handleBackupSetKey))
+	mux.HandleFunc("POST /internal/backup/restore", s.withInternalAuth(s.handleBackupRestore))
 }
 
 type encryptedResponseRecorder struct {

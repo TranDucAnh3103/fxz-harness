@@ -99,7 +99,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			"type":     "object",
 			"required": []string{"purpose"},
 			"properties": map[string]any{
-				"purpose": map[string]any{"type": "string", "enum": []string{"reset_pin", "change_pin", "change_password", "sensitive_action"}},
+				"purpose": map[string]any{"type": "string", "enum": []string{"reset_pin", "change_pin", "change_password", "sensitive_action", "restore_backup"}},
 				"detail":  map[string]any{"type": "string"},
 			},
 		},

@@ -44,6 +44,7 @@ type Server struct {
 	linkPortal    *LinkPortal
 	ipcKey        []byte
 	replayGuard   *seccrypto.ReplayGuard
+	backupRunner  backupCmdRunner
 
 	jobs        chan PREvent
 	jobsMu      sync.RWMutex
