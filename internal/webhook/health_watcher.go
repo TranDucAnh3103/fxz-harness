@@ -58,8 +58,8 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 				if wasDegraded {
 					wasDegraded = false
 					lastAlertSig = ""
-					msg := formatHealthRecoveryMessage(vitals)
-					if sendErr := s.notifier.SendToChannel(checkCtx, alertChannelID, msg); sendErr != nil {
+					embed := buildHealthRecoveryEmbed(vitals)
+					if sendErr := s.notifier.SendEmbedToChannel(checkCtx, alertChannelID, embed); sendErr != nil {
 						s.logger.Warn("health recovery alert failed", "error", sendErr)
 					}
 				}
@@ -71,8 +71,8 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 				wasDegraded = true
 				lastAlertSig = sig
 				lastAlertAt = time.Now()
-				msg := formatHealthAlertMessage(vitals, issues)
-				if sendErr := s.notifier.SendToChannel(checkCtx, alertChannelID, msg); sendErr != nil {
+				embed := buildHealthAlertEmbed(vitals, issues)
+				if sendErr := s.notifier.SendEmbedToChannel(checkCtx, alertChannelID, embed); sendErr != nil {
 					s.logger.Warn("health alert send failed", "error", sendErr)
 				}
 			}
@@ -94,6 +94,47 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 	}()
 }
 
+func healthVitalsFields(v gitsys.SystemVitals) []DiscordEmbedField {
+	ramUsed := v.RAMUsedMiB
+	if ramUsed == 0 && v.RAMTotalMiB >= v.RAMAvailMiB {
+		ramUsed = v.RAMTotalMiB - v.RAMAvailMiB
+	}
+	ramPct := v.RAMUsedPct
+	if ramPct == 0 && v.RAMTotalMiB > 0 {
+		ramPct = float64(ramUsed) * 100.0 / float64(v.RAMTotalMiB)
+	}
+	diskVal := fmt.Sprintf("%.1f%%", v.DiskUsedPct)
+	if v.DiskTotalGiB > 0 {
+		diskVal = fmt.Sprintf("%.1f / %.1f GiB (%.1f%%)", v.DiskUsedGiB, v.DiskTotalGiB, v.DiskUsedPct)
+	}
+	return []DiscordEmbedField{
+		{Name: "CPU", Value: fmt.Sprintf("**%.1f%%**", v.CPUUsedPct), Inline: true},
+		{Name: "RAM", Value: fmt.Sprintf("**%d / %d MiB** (%.1f%%)", ramUsed, v.RAMTotalMiB, ramPct), Inline: true},
+		{Name: "Disk", Value: diskVal, Inline: true},
+	}
+}
+
+func buildHealthRecoveryEmbed(v gitsys.SystemVitals) DiscordEmbed {
+	return DiscordEmbed{
+		Title:       fmt.Sprintf("✅ Hệ thống đã ổn định · %s", v.Hostname),
+		Description: "Tất cả tài nguyên và dịch vụ lõi đều đang hoạt động bình thường.",
+		Color:       embedColorGreen,
+		Fields:      healthVitalsFields(v),
+	}
+}
+
+func buildHealthAlertEmbed(v gitsys.SystemVitals, issues []string) DiscordEmbed {
+	var desc strings.Builder
+	for _, iss := range issues {
+		desc.WriteString("• " + iss + "\n")
+	}
+	return DiscordEmbed{
+		Title:       fmt.Sprintf("⚠️ Cảnh báo hệ thống · %s", v.Hostname),
+		Description: strings.TrimSpace(desc.String()),
+		Color:       embedColorAmber,
+		Fields:      healthVitalsFields(v),
+	}
+}
 func formatHealthVitalsLine(v gitsys.SystemVitals) string {
 	ramUsed := v.RAMUsedMiB
 	if ramUsed == 0 && v.RAMTotalMiB >= v.RAMAvailMiB {

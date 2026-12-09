@@ -81,9 +81,8 @@ func (s *Server) pollQuotaOnce(ctx context.Context, nr *mcpeco.NineRouterClient,
 		return
 	}
 
-	prefs := s.store.GetOutputStylePrefs(pollCtx)
-	msg := formatQuotaAlertMessage(alerts, loc, prefs)
-	if err := s.notifier.SendToChannel(pollCtx, announceChannelID, msg); err != nil {
+	embed := buildQuotaAlertEmbed(alerts, loc)
+	if err := s.notifier.SendEmbedToChannel(pollCtx, announceChannelID, embed); err != nil {
 		s.logger.Warn("send quota alert failed; clearing alert state for retry", "error", err)
 		for _, it := range alerts {
 			key := fmt.Sprintf("%s:%s", it.ConnectionID, it.ModelID)
@@ -92,16 +91,18 @@ func (s *Server) pollQuotaOnce(ctx context.Context, nr *mcpeco.NineRouterClient,
 	}
 }
 
-func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location, _ store.OutputStylePrefs) string {
+type quotaPoolGroup struct {
+	provider     string
+	account      string
+	statusTier   string
+	remainingPct int
+	resetDisp    string
+	models       []string
+}
+
+func groupQuotaAlertPools(alerts []mcpeco.QuotaStatusItem, loc *time.Location) ([]*quotaPoolGroup, bool) {
 	if loc == nil {
 		loc = time.FixedZone("ICT", 7*3600)
-	}
-	type quotaPoolGroup struct {
-		provider     string
-		statusTier   string
-		remainingPct int
-		resetDisp    string
-		models       []string
 	}
 	groupsByKey := make(map[string]*quotaPoolGroup)
 	var groups []*quotaPoolGroup
@@ -109,17 +110,19 @@ func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location
 
 	for _, a := range alerts {
 		prov := mcpeco.FormatProviderLabel(a.Provider)
+		handle := mcpeco.ShortAccountHandle(a.Account)
 		tier := strings.ToLower(strings.TrimSpace(a.StatusTier))
 		if tier == "red" {
 			hasRed = true
 		}
 		pct := int(math.Round(a.RemainingPct))
 		resetDisp := formatResetICT(a.ResetAt, loc)
-		key := fmt.Sprintf("%s|%s|%d|%s", strings.ToLower(prov), tier, pct, resetDisp)
+		key := fmt.Sprintf("%s|%s|%s|%d|%s", strings.ToLower(prov), strings.ToLower(handle), tier, pct, resetDisp)
 		g, ok := groupsByKey[key]
 		if !ok {
 			g = &quotaPoolGroup{
 				provider:     prov,
+				account:      handle,
 				statusTier:   tier,
 				remainingPct: pct,
 				resetDisp:    resetDisp,
@@ -142,14 +145,65 @@ func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location
 		if groups[i].provider != groups[j].provider {
 			return groups[i].provider < groups[j].provider
 		}
-		return groups[i].resetDisp < groups[j].resetDisp
+		return groups[i].account < groups[j].account
 	})
+	return groups, hasRed
+}
+
+func buildQuotaAlertEmbed(alerts []mcpeco.QuotaStatusItem, loc *time.Location) DiscordEmbed {
+	groups, hasRed := groupQuotaAlertPools(alerts, loc)
+	color := embedColorAmber
+	title := "⚠️ Quota 9Router mức thấp"
+	if hasRed {
+		color = embedColorRed
+		title = "🔴 Quota 9Router sắp cạn"
+	}
+
+	var desc strings.Builder
+	for idx, g := range groups {
+		badge := "🟡"
+		if g.statusTier == "red" {
+			badge = "🔴"
+		}
+		acctLabel := g.provider
+		if g.account != "" && g.account != "default" {
+			acctLabel = fmt.Sprintf("**%s** · %s", g.account, g.provider)
+		} else {
+			acctLabel = fmt.Sprintf("**%s**", g.provider)
+		}
+		resetPart := ""
+		if strings.TrimSpace(g.resetDisp) != "" {
+			resetPart = fmt.Sprintf(" · Reset `%s`", g.resetDisp)
+		}
+		if len(g.models) == 1 {
+			desc.WriteString(fmt.Sprintf("%s\n%s **%d%%** · %s%s\n",
+				acctLabel, badge, g.remainingPct, mcpeco.HumanizeQuotaModelName(g.models[0]), resetPart))
+		} else {
+			summary := mcpeco.SummarizeQuotaModels(g.models, 4)
+			desc.WriteString(fmt.Sprintf("%s\n%s **%d%%** · %d model chính%s\n-# %s\n",
+				acctLabel, badge, g.remainingPct, len(g.models), resetPart, summary))
+		}
+		if idx < len(groups)-1 {
+			desc.WriteString("\n")
+		}
+	}
+
+	return DiscordEmbed{
+		Title:       title,
+		Description: strings.TrimSpace(desc.String()),
+		Color:       color,
+		Footer:      &DiscordEmbedFooter{Text: "Gõ /quota để xem toàn bộ tài khoản"},
+	}
+}
+
+func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location, _ store.OutputStylePrefs) string {
+	groups, hasRed := groupQuotaAlertPools(alerts, loc)
 
 	var sb strings.Builder
 	if hasRed {
-		sb.WriteString("🔴 **Cảnh báo Quota 9Router (sắp cạn)**\n\n")
+		sb.WriteString("### 🔴 Quota 9Router sắp cạn\n\n")
 	} else {
-		sb.WriteString("⚠️ **Cảnh báo Quota 9Router**\n\n")
+		sb.WriteString("### ⚠️ Quota 9Router mức thấp\n\n")
 	}
 
 	for idx, g := range groups {
@@ -157,25 +211,30 @@ func formatQuotaAlertMessage(alerts []mcpeco.QuotaStatusItem, loc *time.Location
 		if g.statusTier == "red" {
 			statusText = "Sắp hết"
 		}
+		acctPart := g.provider
+		if g.account != "" && g.account != "default" {
+			acctPart = fmt.Sprintf("**%s** · %s", g.account, g.provider)
+		} else {
+			acctPart = fmt.Sprintf("**%s**", g.provider)
+		}
 		resetPart := ""
 		if strings.TrimSpace(g.resetDisp) != "" {
-			resetPart = fmt.Sprintf(" · Reset **%s**", g.resetDisp)
+			resetPart = fmt.Sprintf(" · Reset `%s`", g.resetDisp)
 		}
 		if len(g.models) == 1 {
-			sb.WriteString(fmt.Sprintf("> **%s** · %s — Còn **%d%%** (%s)%s\n",
-				g.provider, mcpeco.HumanizeQuotaModelName(g.models[0]), g.remainingPct, statusText, resetPart))
+			sb.WriteString(fmt.Sprintf("%s — **%d%%** (%s) · %s%s\n",
+				acctPart, g.remainingPct, statusText, mcpeco.HumanizeQuotaModelName(g.models[0]), resetPart))
 		} else {
-			summary := mcpeco.SummarizeQuotaModels(g.models, 6)
-			sb.WriteString(fmt.Sprintf("> **%s** — Còn **%d%%** (%s)%s\n",
-				g.provider, g.remainingPct, statusText, resetPart))
-			sb.WriteString(fmt.Sprintf("> Nhóm %d model dùng chung: %s\n", len(g.models), summary))
+			summary := mcpeco.SummarizeQuotaModels(g.models, 5)
+			sb.WriteString(fmt.Sprintf("%s — **%d%%** (%s) · %d model chính%s\n-# %s\n",
+				acctPart, g.remainingPct, statusText, len(g.models), resetPart, summary))
 		}
 		if idx < len(groups)-1 {
 			sb.WriteString("\n")
 		}
 	}
 
-	sb.WriteString("\nGõ `/quota` để xem chi tiết toàn bộ tài khoản.")
+	sb.WriteString("\n-# Gõ `/quota` để xem chi tiết toàn bộ tài khoản")
 	return sb.String()
 }
 
