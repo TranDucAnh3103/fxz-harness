@@ -242,7 +242,7 @@ func runReleaseAnnounce(ctx context.Context, st *store.Store, notifier *webhook.
 		fmt.Printf("Release %s was already announced.\n", ver)
 		return
 	}
-	msg := fmt.Sprintf("**[FXZ harness] Phát hành Phiên bản %s**\n%s", ver, body)
+	msg := fmt.Sprintf("🚀 **Cập nhật phiên bản %s**\n%s", ver, body)
 	if err := notifier.SendToChannel(ctx, chID, msg); err != nil {
 		fmt.Fprintf(os.Stderr, "send release announcement: %v\n", err)
 		os.Exit(1)

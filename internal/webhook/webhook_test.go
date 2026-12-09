@@ -139,7 +139,7 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 		"PR mới PR #42",
 		"tranducanh3103/harness-agent",
 		"stephen",
-		"feat/mcp-filter -> main",
+		"`feat/mcp-filter → main`",
 		"abc1234",
 		"https://github.com/tranducanh3103/harness-agent/pull/42",
 	} {
@@ -300,13 +300,13 @@ func TestEvaluateWatchedPRNotificationOnlyNoLLM(t *testing.T) {
 	if len(discordPayloads) != 3 {
 		t.Fatalf("expected 3 discord notifications (new PR, new commit, cap reached), got %d", len(discordPayloads))
 	}
-	if !strings.Contains(discordPayloads[0], "PR mới PR #7") || !strings.Contains(discordPayloads[0], "feat/adaptive-memory -> main") {
+	if !strings.Contains(discordPayloads[0], "PR mới PR #7") || !strings.Contains(discordPayloads[0], "`feat/adaptive-memory → main`") {
 		t.Fatalf("unexpected 1st notification payload: %s", discordPayloads[0])
 	}
 	if !strings.Contains(discordPayloads[1], "Commit mới PR #7") || !strings.Contains(discordPayloads[1], "2222222") {
 		t.Fatalf("unexpected 2nd notification payload: %s", discordPayloads[1])
 	}
-	if !strings.Contains(discordPayloads[2], "Giới hạn Thông báo PR #7") {
+	if !strings.Contains(discordPayloads[2], "Tạm dừng thông báo PR #7") {
 		t.Fatalf("unexpected 3rd cap notification payload: %s", discordPayloads[2])
 	}
 }

@@ -103,36 +103,36 @@ func formatHealthVitalsLine(v gitsys.SystemVitals) string {
 	if ramPct == 0 && v.RAMTotalMiB > 0 {
 		ramPct = float64(ramUsed) * 100.0 / float64(v.RAMTotalMiB)
 	}
-	diskPart := fmt.Sprintf("`%.1f%%`", v.DiskUsedPct)
+	diskPart := fmt.Sprintf("**%.1f%%**", v.DiskUsedPct)
 	if v.DiskTotalGiB > 0 {
-		diskPart = fmt.Sprintf("`%.1f / %.1f GiB (%.1f%%)`", v.DiskUsedGiB, v.DiskTotalGiB, v.DiskUsedPct)
+		diskPart = fmt.Sprintf("**%.1f / %.1f GiB (%.1f%%)**", v.DiskUsedGiB, v.DiskTotalGiB, v.DiskUsedPct)
 	}
-	return fmt.Sprintf("- CPU: `%.1f%%` | RAM đang dùng: `%d / %d MiB (%.1f%%)` | Disk: %s",
+	return fmt.Sprintf("CPU **%.1f%%** · RAM **%d / %d MiB (%.1f%%)** · Disk %s",
 		v.CPUUsedPct, ramUsed, v.RAMTotalMiB, ramPct, diskPart)
 }
 
 func formatHealthRecoveryMessage(v gitsys.SystemVitals) string {
-	return fmt.Sprintf("**[FXZ harness] Hệ thống đã phục hồi ổn định (`%s`)**\n%s",
+	return fmt.Sprintf("✅ **Hệ thống đã ổn định trở lại** (`%s`)\n> %s",
 		v.Hostname, formatHealthVitalsLine(v))
 }
 
 func formatHealthAlertMessage(v gitsys.SystemVitals, issues []string) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("**[FXZ harness] Cảnh báo sức khỏe Homeserver (`%s`)**\n", v.Hostname))
+	sb.WriteString(fmt.Sprintf("⚠️ **Cảnh báo hệ thống** (`%s`)\n", v.Hostname))
 	for _, iss := range issues {
-		sb.WriteString("- " + iss + "\n")
+		sb.WriteString("> - " + iss + "\n")
 	}
-	sb.WriteString(formatHealthVitalsLine(v))
+	sb.WriteString("> - " + formatHealthVitalsLine(v))
 	return sb.String()
 }
 
 func evaluateHealthIssues(v gitsys.SystemVitals) []string {
 	var issues []string
 	if v.RAMTotalMiB > 0 && v.RAMAvailMiB < healthRAMWarnMiB {
-		issues = append(issues, fmt.Sprintf("RAM trống thấp: `%d MiB` (< `%d MiB`)", v.RAMAvailMiB, healthRAMWarnMiB))
+		issues = append(issues, fmt.Sprintf("RAM trống thấp: **%d MiB** (ngưỡng %d MiB)", v.RAMAvailMiB, healthRAMWarnMiB))
 	}
 	if v.DiskUsedPct > healthDiskWarnPct {
-		issues = append(issues, fmt.Sprintf("Disk cao: `%.1f%%` (> `%.0f%%`)", v.DiskUsedPct, healthDiskWarnPct))
+		issues = append(issues, fmt.Sprintf("Disk gần đầy: **%.1f%%** (ngưỡng %.0f%%)", v.DiskUsedPct, healthDiskWarnPct))
 	}
 	if len(v.SystemdServices) > 0 {
 		units := make([]string, 0, len(v.SystemdServices))
@@ -143,7 +143,7 @@ func evaluateHealthIssues(v gitsys.SystemVitals) []string {
 		for _, u := range units {
 			st := strings.TrimSpace(v.SystemdServices[u])
 			if st != "active" {
-				issues = append(issues, fmt.Sprintf("Service `%s` ở trạng thái `%s`", u, st))
+				issues = append(issues, fmt.Sprintf("Dịch vụ `%s` đang `%s`", u, st))
 			}
 		}
 	}

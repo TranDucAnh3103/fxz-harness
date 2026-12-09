@@ -145,7 +145,7 @@ func (s *Server) evaluateWatchedPR(ctx context.Context, repo string, pr gitsys.O
 	if !allowed {
 		_ = s.store.SetPRSeenSHA(ctx, repo, pr.Number, pr.HeadSHA)
 		if notifyCap && s.notifier != nil {
-			capMsg := fmt.Sprintf("**[FXZ harness] Giới hạn Thông báo PR #%d — `%s`**\n- Đã đạt giới hạn `%d/%d` lượt thông báo hôm nay (%s). Tạm dừng gửi thông báo commit mới tới hết ngày.\n- Link: %s",
+			capMsg := fmt.Sprintf("⏸️ **Tạm dừng thông báo PR #%d** — `%s`\n> Đã đạt giới hạn **%d/%d** lượt hôm nay (%s). Tiếp tục theo dõi âm thầm tới hết ngày.\n%s",
 				pr.Number, repo, limit, limit, todayICT, pr.URL)
 			s.sendOrOutbox(ctx, capMsg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
 		}
@@ -189,37 +189,38 @@ func formatPRNotification(
 ) string {
 	var b strings.Builder
 	if dailyLimit > 0 {
-		fmt.Fprintf(&b, "**[FXZ harness] %s PR #%d — `%s`** (lượt `%d/%d` hôm nay)\n",
+		fmt.Fprintf(&b, "🔀 **%s PR #%d** — `%s` (lượt %d/%d hôm nay)\n",
 			eventKind, prNum, repo, dailyCount, dailyLimit)
 	} else {
-		fmt.Fprintf(&b, "**[FXZ harness] %s PR #%d — `%s`**\n",
+		fmt.Fprintf(&b, "🔀 **%s PR #%d** — `%s`\n",
 			eventKind, prNum, repo)
 	}
-	fmt.Fprintf(&b, "- **Tiêu đề:** %s\n", strings.TrimSpace(title))
+	fmt.Fprintf(&b, "> **Tiêu đề:** %s\n", strings.TrimSpace(title))
+	var meta []string
 	if strings.TrimSpace(author) != "" {
-		fmt.Fprintf(&b, "- **Tác giả:** `%s`\n", strings.TrimSpace(author))
+		meta = append(meta, "Tác giả: `"+strings.TrimSpace(author)+"`")
 	}
-	if headBranch != "" || baseBranch != "" {
-		switch {
-		case headBranch != "" && baseBranch != "":
-			fmt.Fprintf(&b, "- **Nhánh:** `%s -> %s`\n", headBranch, baseBranch)
-		case headBranch != "":
-			fmt.Fprintf(&b, "- **Nhánh nguồn:** `%s`\n", headBranch)
-		default:
-			fmt.Fprintf(&b, "- **Nhánh đích:** `%s`\n", baseBranch)
-		}
+	if headBranch != "" && baseBranch != "" {
+		meta = append(meta, fmt.Sprintf("`%s → %s`", headBranch, baseBranch))
+	} else if headBranch != "" {
+		meta = append(meta, "`"+headBranch+"`")
+	} else if baseBranch != "" {
+		meta = append(meta, "đích `"+baseBranch+"`")
 	}
 	if shortSHA := strings.TrimSpace(headSHA); shortSHA != "" {
 		if len(shortSHA) > 7 {
 			shortSHA = shortSHA[:7]
 		}
-		fmt.Fprintf(&b, "- **Commit:** `%s`\n", shortSHA)
+		meta = append(meta, "commit `"+shortSHA+"`")
+	}
+	if len(meta) > 0 {
+		fmt.Fprintf(&b, "> %s\n", strings.Join(meta, " · "))
 	}
 	if changedFiles > 0 || additions > 0 || deletions > 0 {
-		fmt.Fprintf(&b, "- **Thay đổi:** `%d tệp (+%d / -%d)`\n", changedFiles, additions, deletions)
+		fmt.Fprintf(&b, "> Thay đổi: **%d tệp** (`+%d` / `-%d`)\n", changedFiles, additions, deletions)
 	}
 	if strings.TrimSpace(url) != "" {
-		fmt.Fprintf(&b, "- **Link:** %s", strings.TrimSpace(url))
+		fmt.Fprintf(&b, "%s", strings.TrimSpace(url))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

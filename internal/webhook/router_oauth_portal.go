@@ -179,7 +179,7 @@ func (lp *LinkPortal) notifyRouterDone(channelID, msg string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = lp.server.notifier.SendToChannel(ctx, ch, "**[FXZ harness · 9Router-Go]** "+msg)
+	_ = lp.server.notifier.SendToChannel(ctx, ch, "**9Router-Go** · "+msg)
 }
 
 func (lp *LinkPortal) handleGetRouterOAuth(w http.ResponseWriter, r *http.Request) {

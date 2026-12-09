@@ -207,7 +207,7 @@ func (lp *LinkPortal) handlePostMemoLink(w http.ResponseWriter, r *http.Request)
 	memoCh := strings.TrimSpace(os.Getenv("DISCORD_MEMOSTACK_CHANNEL_ID"))
 	if memoCh != "" && lp.server.notifier != nil {
 		_ = lp.server.notifier.SendToChannel(r.Context(), memoCh, fmt.Sprintf(
-			"**[FXZ harness] Liên kết MemoStack thành công**\n- Tài khoản: `%s` (%s)\n- Chế độ: Google/Passwordless Local JWT (đã lưu mã hóa trên server)\n- Thử ngay: `/memo-list` hoặc `/memo-search`",
+			"✅ **Liên kết MemoStack thành công**\n> Tài khoản: **%s** (`%s`)\n> Chế độ: Local JWT (lưu mã hóa trên server) · Thử ngay `/memo-list` hoặc `/memo-search`",
 			entry.Alias, entry.Email,
 		))
 	}

@@ -92,62 +92,43 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 	}
 }
 
-func formatYouTubeSyncMessage(items []mcpeco.SyncResult, prefs store.OutputStylePrefs) string {
+func formatYouTubeSyncMessage(items []mcpeco.SyncResult, _ store.OutputStylePrefs) string {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("**[FXZ harness] Auto-Import YouTube -> WaveLink (%d video)**\n", len(items)))
-	if prefs.NoTables {
-		for _, it := range items {
-			stLabel := "[OK]"
-			if it.Status == "duplicate" {
-				stLabel = "[SKIP]"
-			} else if it.Status == "failed" {
-				stLabel = "[ERR]"
-			}
-			cat := strings.TrimSpace(it.CategoryName)
-			if cat == "" {
-				cat = "-"
-			}
-			tagStr := strings.Join(it.Tags, ", ")
-			if tagStr == "" {
-				tagStr = "-"
-			}
-			title := strings.TrimSpace(it.Title)
-			if title == "" {
-				title = it.VideoID
-			}
-			line := fmt.Sprintf("- `%s` **%s** — Thể loại: `%s` | Thẻ: `%s`", stLabel, title, cat, tagStr)
-			if it.Status == "failed" && strings.TrimSpace(it.Error) != "" {
-				line += fmt.Sprintf(" | Lỗi: `%s`", trimRunes(it.Error, 120))
-			} else if strings.TrimSpace(it.WebURL) != "" {
-				line += fmt.Sprintf(" | %s", it.WebURL)
-			}
-			sb.WriteString(line + "\n")
+	sb.WriteString(fmt.Sprintf("🎵 **Đồng bộ YouTube → WaveLink** (%d video)\n", len(items)))
+	for _, it := range items {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = it.VideoID
 		}
-	} else {
-		sb.WriteString("```text\n")
-		sb.WriteString("Trạng thái | Thể loại       | Thẻ (Auto-Tag)             | Tiêu đề\n")
-		sb.WriteString("-----------+----------------+----------------------------+--------------------------------\n")
-		for _, it := range items {
-			stLabel := "[OK]"
-			if it.Status == "duplicate" {
-				stLabel = "[SKIP]"
-			} else if it.Status == "failed" {
-				stLabel = "[ERR]"
+		switch it.Status {
+		case "duplicate":
+			sb.WriteString(fmt.Sprintf("> - **%s** — Đã có sẵn (bỏ qua)\n", title))
+		case "failed":
+			errTxt := strings.TrimSpace(it.Error)
+			if errTxt == "" {
+				errTxt = "Không rõ nguyên nhân"
 			}
-			cat := it.CategoryName
-			if cat == "" {
-				cat = "-"
+			sb.WriteString(fmt.Sprintf("> - **%s** — Lỗi: `%s`\n", title, trimRunes(errTxt, 120)))
+		default:
+			var meta []string
+			if cat := strings.TrimSpace(it.CategoryName); cat != "" && cat != "-" {
+				meta = append(meta, cat)
 			}
-			tagStr := strings.Join(it.Tags, ", ")
-			if tagStr == "" {
-				tagStr = "-"
+			if len(it.Tags) > 0 {
+				meta = append(meta, strings.Join(it.Tags, ", "))
 			}
-			sb.WriteString(fmt.Sprintf("%-10s | %-14s | %-26s | %s\n",
-				stLabel, trimRunes(cat, 14), trimRunes(tagStr, 26), trimRunes(it.Title, 32)))
+			metaStr := "Đã nhập"
+			if len(meta) > 0 {
+				metaStr = "Đã nhập · " + strings.Join(meta, " · ")
+			}
+			if u := strings.TrimSpace(it.WebURL); u != "" {
+				sb.WriteString(fmt.Sprintf("> - **%s** — %s · %s\n", title, metaStr, u))
+			} else {
+				sb.WriteString(fmt.Sprintf("> - **%s** — %s\n", title, metaStr))
+			}
 		}
-		sb.WriteString("```\n")
 	}
-	sb.WriteString(fmt.Sprintf("Nghe trực tiếp tại WaveLink: %s", mcpeco.WaveLinkFrontendURL))
+	sb.WriteString(fmt.Sprintf("\nNghe tại: %s", mcpeco.WaveLinkFrontendURL))
 	return textutil.LimitDiscordLinkEmbeds(sb.String(), 1)
 }
 
