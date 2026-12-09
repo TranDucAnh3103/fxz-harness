@@ -1,7 +1,7 @@
 [Unit]
 Description=Harness Webhook Bridge (GitHub/GitLab PR + Encrypted IPC + OAuth Portal + Health Watcher)
-After=network-online.target tailscaled.service 9router.service
-Wants=network-online.target tailscaled.service
+After=network.target 9router.service
+Wants=9router.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

@@ -1,0 +1,21 @@
+services:
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: homeserver-watchtower
+    restart: unless-stopped
+    mem_limit: 48m
+    memswap_limit: 96m
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - DOCKER_API_VERSION=1.44
+      - WATCHTOWER_LABEL_ENABLE=true
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_INCLUDE_RESTARTING=true
+      - WATCHTOWER_POLL_INTERVAL=300
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

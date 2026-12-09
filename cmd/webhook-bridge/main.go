@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -138,9 +139,31 @@ func main() {
 			IdleTimeout:       30 * time.Second,
 		}
 		go func() {
-			logger.Info("link portal listening", "addr", portalAddr)
-			if err := portalSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Warn("link portal stopped", "addr", portalAddr, "error", err)
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				ln, err := net.Listen("tcp", portalAddr)
+				if err != nil {
+					logger.Warn("link portal bind waiting; retrying", "addr", portalAddr, "error", err)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(3 * time.Second):
+						continue
+					}
+				}
+				logger.Info("link portal listening", "addr", portalAddr)
+				if err := portalSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					logger.Warn("link portal stopped; retrying", "addr", portalAddr, "error", err)
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(3 * time.Second):
+						continue
+					}
+				}
+				return
 			}
 		}()
 	}

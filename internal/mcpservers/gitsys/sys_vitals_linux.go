@@ -17,6 +17,8 @@ var defaultWatchedServices = []string{
 	"9router.service",
 	"picoclaw.service",
 	"webhook-bridge.service",
+	"tailscaled.service",
+	"nginx.service",
 	"cloudflared-homeserver.service",
 	"hscc-api.service",
 	"mysql.service",
