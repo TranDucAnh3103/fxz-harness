@@ -93,15 +93,16 @@ type GoogleWorkspaceOAuth struct {
 }
 
 type vaultPayload struct {
-	RootPIN            RootPINConfig                `json:"root_pin"`
-	Memo               []MemoAccount                `json:"memo_accounts,omitempty"`
-	WaveLink           *WaveLinkAccount             `json:"wavelink,omitempty"`
-	YouTube            *YouTubeOAuth                `json:"youtube,omitempty"`
-	GoogleWorkspace    *GoogleWorkspaceOAuth        `json:"google_workspace,omitempty"`
-	GroqAPIKey         string                       `json:"groq_api_key,omitempty"`
-	OTPChallenges      map[string]OTPChallenge      `json:"otp_challenges,omitempty"`
-	OTPLockedUntil     string                       `json:"otp_locked_until,omitempty"`
-	SensitiveApprovals map[string]SensitiveApproval `json:"sensitive_approvals,omitempty"`
+	RootPIN             RootPINConfig                `json:"root_pin"`
+	Memo                []MemoAccount                `json:"memo_accounts,omitempty"`
+	WaveLink            *WaveLinkAccount             `json:"wavelink,omitempty"`
+	YouTube             *YouTubeOAuth                `json:"youtube,omitempty"`
+	GoogleWorkspace     *GoogleWorkspaceOAuth        `json:"google_workspace,omitempty"`
+	GroqAPIKey          string                       `json:"groq_api_key,omitempty"`
+	BackupAgePrivateKey string                       `json:"backup_age_private_key,omitempty"`
+	OTPChallenges       map[string]OTPChallenge      `json:"otp_challenges,omitempty"`
+	OTPLockedUntil      string                       `json:"otp_locked_until,omitempty"`
+	SensitiveApprovals  map[string]SensitiveApproval `json:"sensitive_approvals,omitempty"`
 }
 
 // Vault provides AES-256-GCM encrypted storage on disk for sensitive user credentials and Root PIN sessions.
@@ -816,6 +817,64 @@ func (v *Vault) GetGroqAPIKey() (string, error) {
 		return "", ErrVaultNotFound
 	}
 	return p.GroqAPIKey, nil
+}
+
+// ExtractAgeSecretKey validates and extracts an AGE-SECRET-KEY-1... line from single-line or age-keygen output.
+func ExtractAgeSecretKey(raw string) (string, error) {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "AGE-SECRET-KEY-1") {
+			if len(trimmed) < 50 || len(trimmed) > 128 || strings.ContainsAny(trimmed, " \t") {
+				return "", errors.New("khóa bí mật Age (AGE-SECRET-KEY-1...) không đúng định dạng")
+			}
+			return trimmed, nil
+		}
+	}
+	return "", errors.New("không tìm thấy dòng khóa bí mật bắt đầu bằng AGE-SECRET-KEY-1")
+}
+
+// SetBackupAgeKey stores the encrypted Age private key inside vault.enc.
+func (v *Vault) SetBackupAgeKey(rawKey string) error {
+	secretKey, err := ExtractAgeSecretKey(rawKey)
+	if err != nil {
+		return err
+	}
+	unlock, err := v.lockWithFile()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	p, key, err := v.loadLocked()
+	if err != nil {
+		return err
+	}
+	p.BackupAgePrivateKey = secretKey
+	return v.saveLocked(p, key)
+}
+
+// GetBackupAgeKey retrieves the decrypted Age private key from vault.enc.
+func (v *Vault) GetBackupAgeKey() (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(p.BackupAgePrivateKey) == "" {
+		return "", ErrVaultNotFound
+	}
+	return p.BackupAgePrivateKey, nil
+}
+
+// HasBackupAgeKey reports whether an encrypted Age backup private key is configured in vault.enc.
+func (v *Vault) HasBackupAgeKey() (bool, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(p.BackupAgePrivateKey) != "", nil
 }
 
 func writeAtomic(path string, data []byte, perm os.FileMode) error {

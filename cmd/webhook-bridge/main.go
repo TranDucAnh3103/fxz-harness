@@ -117,7 +117,7 @@ func main() {
 		Addr:              *listenAddr,
 		Handler:           whSrv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      45 * time.Second,
+		WriteTimeout:      150 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
 

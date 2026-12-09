@@ -157,6 +157,52 @@ func TestVaultAccountsPersistence(t *testing.T) {
 	}
 }
 
+func TestVaultBackupAgeKeyAndSummary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "secrets")
+	v, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open vault: %v", err)
+	}
+
+	if ok, err := v.HasBackupAgeKey(); err != nil || ok {
+		t.Fatalf("expected HasBackupAgeKey=false initially, got %v err=%v", ok, err)
+	}
+
+	// Reject malformed keys
+	if err := v.SetBackupAgeKey("not-an-age-key"); err == nil {
+		t.Fatal("expected error for invalid age key")
+	}
+
+	// Accept multiline age-keygen output cleanly
+	fakeAgeKey := "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+	multiline := "# created: 2026-12-08T10:00:00Z\n# public key: age1example\n" + fakeAgeKey + "\n"
+	if err := v.SetBackupAgeKey(multiline); err != nil {
+		t.Fatalf("SetBackupAgeKey multiline failed: %v", err)
+	}
+
+	got, err := v.GetBackupAgeKey()
+	if err != nil || got != fakeAgeKey {
+		t.Fatalf("GetBackupAgeKey got %q err=%v", got, err)
+	}
+
+	sum, err := v.SecuritySummary()
+	if err != nil {
+		t.Fatalf("SecuritySummary: %v", err)
+	}
+	if sum["backup_key_configured"] != true {
+		t.Fatalf("expected backup_key_configured=true, got %+v", sum)
+	}
+
+	// Verify key is encrypted on disk
+	raw, err := os.ReadFile(filepath.Join(dir, "vault.enc"))
+	if err != nil {
+		t.Fatalf("read vault.enc: %v", err)
+	}
+	if containsBytes(raw, []byte(fakeAgeKey)) {
+		t.Fatal("plaintext Age secret key found in vault.enc")
+	}
+}
+
 func containsBytes(haystack, needle []byte) bool {
 	for i := 0; i+len(needle) <= len(haystack); i++ {
 		match := true

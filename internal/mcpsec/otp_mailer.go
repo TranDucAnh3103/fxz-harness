@@ -155,6 +155,7 @@ func SendSecurityOTPEmail(ctx context.Context, v *vault.Vault, purpose, detail s
 		"change_pin":       "Đổi mã PIN Root 6 số",
 		"change_password":  "Đổi mật khẩu tài khoản / dịch vụ",
 		"sensitive_action": "Xác thực thao tác nhạy cảm trên VPS",
+		"restore_backup":   "Khôi phục dữ liệu Backup từ Google Drive",
 	}[purpose]
 	if purposeLabel == "" {
 		purposeLabel = purpose

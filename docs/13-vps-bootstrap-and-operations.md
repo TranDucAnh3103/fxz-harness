@@ -65,14 +65,64 @@ systemctl status 9router webhook-bridge picoclaw --no-pager
 
 ## 4. Sao lưu & Phục hồi Dữ liệu
 
-Các tệp trạng thái quan trọng cần backup định kỳ:
+### 4.1. Lịch Backup Mã hóa Tự động Hằng đêm (`03:00 – 03:30 UTC+7`)
 
-1. `/opt/harness-agent/data/harness.db` (SQLite: ghi chú, trí nhớ dài hạn, watched PRs/playlists)
-2. `/opt/harness-agent/data/webhook-bridge.db` (SQLite: dedup webhook, outbox)
-3. `/opt/harness-agent/data/picoclaw-workspace/memory/MEMORY.md` (trí nhớ tự học đồng bộ dạng Markdown)
-4. `/opt/harness-agent/secrets/vault.enc` & `/opt/harness-agent/config/{harness.env,picoclaw-config.json,discord-policy.json}`
+Hệ thống chạy 3 tác vụ cron lệch giờ của user `stephen` (trên VPS theo giờ UTC là `20:00`, `20:15`, `20:30`), nén stream và mã hóa bất đối xứng bằng `age` (VPS **chỉ lưu Public Key** `age1...`, **không lưu Private Key** ra đĩa) rồi đồng bộ GFS lên Google Drive:
 
-> **[CẢNH BÁO]** Khi chạy backup SQLite đang hoạt động ở chế độ `WAL`, luôn dùng `sqlite3 <db> ".backup '<dest>'"` thay vì copy thô file `.db` đang mở.
+| Hệ thống | Lịch chạy (ICT) | Thư mục Google Drive | Script trên VPS |
+| :--- | :--- | :--- | :--- |
+| **WaveLink MySQL** | `03:00` hằng ngày | `gdrive:WaveLink-Backups/{daily,weekly,monthly}` | `/home/stephen/wavelink-audio-app/deploy/scripts/{backup,restore}-db-gdrive.sh` |
+| **MemoStack MongoDB** | `03:15` hằng ngày | `gdrive:MemoStack-Backups/{daily,weekly,monthly}` | `/home/stephen/memostack/deploy/scripts/{backup,restore}-mongo-gdrive.sh` |
+| **Homeserver Infra** | `03:30` hằng ngày | `gdrive:Homeserver-Infra-Backups/{daily,weekly,monthly}` | `/opt/harness-agent/scripts/{backup,restore}-infra-gdrive.sh` |
+
+Dữ liệu Homeserver Infra gồm online WAL snapshot của:
+1. `/opt/harness-agent/data/webhook-bridge.db` & `/home/stephen/nodepilot/data/hscc.db` (qua Python `sqlite3.backup()`, **không copy file đang mở**).
+2. `/opt/harness-agent/secrets/vault.enc` & `/opt/harness-agent/config/{harness.env,picoclaw-config.json,discord-policy.json}`.
+3. Cấu hình hệ thống: `/etc/nginx/sites-available/homeserver-proxy.conf`, `/home/stephen/watchtower/docker-compose.yml`, `/etc/cloudflared/homeserver-main.env`.
+
+---
+
+### 4.2. Lệnh Khôi phục Nhanh từ Windows (Không lưu Private Key lên VPS)
+
+Toàn bộ các script `restore-*-gdrive.sh` đều hỗ trợ cờ `--key-stdin`: khóa bí mật `AGE-SECRET-KEY-1...` trên máy Windows được truyền thẳng qua SSH `stdin` vào `/dev/shm` (`chmod 600`) và **tự động hủy (`shred -u`) ngay khi xong**, không bao giờ ghi khóa lên ổ cứng VPS.
+
+```powershell
+# 0. Kiểm tra danh sách bản backup trên Google Drive (chỉ đọc, chưa cần Private Key)
+ssh homeserver "/opt/harness-agent/scripts/restore-infra-gdrive.sh --list all"
+ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --list daily"
+ssh homeserver "/home/stephen/memostack/deploy/scripts/restore-mongo-gdrive.sh --list daily"
+
+# 1. Đặt đường dẫn file Private Key Age trên máy Windows
+$KEY = "F:\Build\wavelink-audio-app\.secrets\gdrive-backup\wavelink-backup-age-private.key"
+
+# 2A. Khôi phục WaveLink MySQL từ bản mới nhất trên Drive (tự tạo pre-backup trước khi ghi đè)
+Get-Content $KEY -Raw | ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --from-gdrive latest --tier daily --key-stdin"
+
+# 2B. Khôi phục MemoStack MongoDB từ bản mới nhất trên Drive (--drop để thay thế sạch dữ liệu)
+Get-Content $KEY -Raw | ssh homeserver "/home/stephen/memostack/deploy/scripts/restore-mongo-gdrive.sh --from-gdrive latest --tier daily --key-stdin --drop"
+
+# 2C. Giải nén & kiểm tra toàn vẹn Homeserver Infra vào thư mục staging an toàn (/var/backups/homeserver-infra/restored_*)
+Get-Content $KEY -Raw | ssh homeserver "/opt/harness-agent/scripts/restore-infra-gdrive.sh --from-gdrive latest --tier daily --key-stdin"
+
+# Kiểm thử giải mã an toàn (0 thay đổi DB thực tế): thêm cờ --verify-only
+Get-Content $KEY -Raw | ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --from-gdrive latest --key-stdin --verify-only"
+```
+
+---
+
+### 4.3. Khôi phục Không cần gõ Lệnh từ Discord (Bắt buộc OTP Gmail, 0 LLM Token)
+
+Mọi lệnh bên dưới đi thẳng qua `picoclaw` → kênh IPC mã hóa AES-256-GCM → `webhook-bridge` (tốn `0` token AI và chỉ trả lời ở chế độ Ephemeral chỉ mình bạn thấy):
+
+1. `/backup-list [target] [tier]`: Xem nhanh các bản backup hiện có trên Google Drive (`wavelink`, `memostack`, `infra`, `all`) và trạng thái khóa giải mã.
+2. `/backup-set-key` *(tùy chọn, làm 1 lần)*: Mở popup ẩn nhập **Mã PIN Root 6 số** + **Private Key Age** để lưu mã hóa AES-256-GCM vào `/opt/harness-agent/secrets/vault.enc` (tránh phải dán khóa lại trên điện thoại).
+3. **Bước 1 — Xin mã OTP Gmail**: Chạy `/backup-restore target:<wavelink|memostack|infra> send_otp:true` (hoặc `/sec-otp-request purpose:restore_backup`). Hệ thống gửi mã OTP 6 số (hiệu lực **5 phút**, nhập sai quá 3 lần khóa 15 phút) qua OxMail về Gmail cá nhân.
+4. **Bước 2 — Xác nhận trên Popup ẩn**: Chạy `/backup-restore target:<...> mode:<restore|verify_only>`:
+   - Nhập **Mã OTP 6 số** từ Gmail.
+   - Gõ xác nhận `RESTORE` (hoặc `VERIFY` nếu chạy `verify_only`).
+   - Dán khóa `AGE-SECRET-KEY-1...` *(bỏ trống nếu đã lưu ở Bước `/backup-set-key`)*.
+
+> **Phân quyền `sudoers` bắt buộc trên VPS:** User `harness` chỉ được `NOPASSWD` chạy đúng 3 script `restore-*-gdrive.sh` dưới quyền user `stephen` qua `HARNESS_BACKUP_CTL` trong `/etc/sudoers.d/harness` (và unit `webhook-bridge.service` không bật `NoNewPrivileges=true`).
 
 ---
 

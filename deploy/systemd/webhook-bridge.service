@@ -29,15 +29,14 @@ Restart=always
 RestartSec=5s
 TimeoutStopSec=15s
 
-MemoryHigh=50M
-MemoryMax=75M
+MemoryHigh=128M
+MemoryMax=192M
 CPUQuota=50%
-TasksMax=32
+TasksMax=64
 
-NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/opt/harness-agent/data /opt/harness-agent/secrets
+ReadWritePaths=/opt/harness-agent/data /opt/harness-agent/secrets /var/backups/wavelink /var/backups/memostack /var/backups/homeserver-infra
 
 StandardOutput=journal
 StandardError=journal
