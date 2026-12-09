@@ -115,7 +115,7 @@ Get-Content $KEY -Raw | ssh homeserver "/home/stephen/wavelink-audio-app/deploy/
 Mọi lệnh bên dưới đi thẳng qua `picoclaw` → kênh IPC mã hóa AES-256-GCM → `webhook-bridge` (tốn `0` token AI và chỉ trả lời ở chế độ Ephemeral chỉ mình bạn thấy):
 
 1. `/backup-list [target] [tier]`: Xem nhanh các bản backup hiện có trên Google Drive (`wavelink`, `memostack`, `infra`, `all`) và trạng thái khóa giải mã.
-2. `/backup-set-key` *(tùy chọn, làm 1 lần)*: Mở popup ẩn nhập **Mã PIN Root 6 số** + **Private Key Age** để lưu mã hóa AES-256-GCM vào `/opt/harness-agent/secrets/vault.enc` (tránh phải dán khóa lại trên điện thoại).
+2. `/backup-set-key` *(tùy chọn, hoặc nạp sẵn 1 lần qua CLI)*: Mở popup ẩn nhập **Mã PIN Root 6 số** + **Private Key Age** để lưu mã hóa AES-256-GCM vào `/opt/harness-agent/secrets/vault.enc` (hoặc nạp 1 lần từ Windows: `Get-Content $KEY -Raw | ssh homeserver "sudo -u harness /opt/harness-agent/current/bin/webhook-bridge --vault-dir /opt/harness-agent/secrets --import-backup-key-stdin"`). Sau khi nạp, trên giao diện Discord **không cần dán lại khóa nữa**.
 3. **Bước 1 — Xin mã OTP Gmail**: Chạy `/backup-restore target:<wavelink|memostack|infra> send_otp:true` (hoặc `/sec-otp-request purpose:restore_backup`). Hệ thống gửi mã OTP 6 số (hiệu lực **5 phút**, nhập sai quá 3 lần khóa 15 phút) qua OxMail về Gmail cá nhân.
 4. **Bước 2 — Xác nhận trên Popup ẩn**: Chạy `/backup-restore target:<...> mode:<restore|verify_only>`:
    - Nhập **Mã OTP 6 số** từ Gmail.
