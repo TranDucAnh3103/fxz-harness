@@ -216,19 +216,30 @@ func (s *Server) reportBootSnapshot(ctx context.Context, bootChannelID string, s
 		statusLine = fmt.Sprintf("Cần kiểm tra (%d mục chưa sẵn sàng sau %ds chờ): %s (dùng /np-unlock để điều khiển từ xa).", len(snap.DownList), int(bootWaitMax.Seconds()), errSummary)
 	}
 
-	prefs := s.store.GetOutputStylePrefs(ctx)
-	msg := formatBootReportMessageWithMeta(
+	nowStr := time.Now().In(loc).Format("2006-01-02 15:04:05 ICT")
+	embed := buildBootReportEmbed(
 		rowID,
-		time.Now().In(loc).Format("2006-01-02 15:04:05 ICT"),
+		nowStr,
 		uptimeSec,
 		snap.ShutdownCause,
 		statusLine,
 		tunnels,
 		snap.SvcPairs,
 		snap.DockerPairs,
-		prefs,
 	)
-	if err := s.notifier.SendToChannel(ctx, bootChannelID, msg); err != nil {
+	if err := s.notifier.SendEmbedToChannel(ctx, bootChannelID, embed); err != nil {
+		prefs := s.store.GetOutputStylePrefs(ctx)
+		msg := formatBootReportMessageWithMeta(
+			rowID,
+			nowStr,
+			uptimeSec,
+			snap.ShutdownCause,
+			statusLine,
+			tunnels,
+			snap.SvcPairs,
+			snap.DockerPairs,
+			prefs,
+		)
 		s.logger.Warn("send boot report failed; queuing in outbox", "error", err)
 		if _, outErr := s.store.EnqueueOutbox(ctx, bootChannelID, msg, fmt.Sprintf("boot:%d", rowID)); outErr != nil {
 			s.logger.Error("enqueue boot report outbox failed", "error", outErr)
@@ -261,6 +272,77 @@ func countBootPairs(pairs []string, okState string) (ready int, total int, degra
 		}
 	}
 	return ready, total, degraded
+}
+
+func buildBootReportEmbed(
+	rowID int64,
+	detectedAt string,
+	uptimeSec int64,
+	shutdownCause string,
+	statusLine string,
+	tunnels map[string]string,
+	svcPairs []string,
+	dockerPairs []string,
+) DiscordEmbed {
+	svcReady, svcTotal, svcDegraded := countBootPairs(svcPairs, "active")
+	dkReady, dkTotal, dkDegraded := countBootPairs(dockerPairs, "up")
+	degraded := append(svcDegraded, dkDegraded...)
+
+	color := embedColorGreen
+	title := fmt.Sprintf("🚀 Homeserver vừa khởi động lại · Lần #%d", rowID)
+	if len(degraded) > 0 {
+		color = embedColorAmber
+		title = fmt.Sprintf("⚠️ Homeserver vừa khởi động lại · Lần #%d", rowID)
+	}
+
+	var statusParts []string
+	if svcTotal > 0 {
+		statusParts = append(statusParts, fmt.Sprintf("**%d/%d** dịch vụ", svcReady, svcTotal))
+	}
+	if dkTotal > 0 {
+		statusParts = append(statusParts, fmt.Sprintf("**%d/%d** Docker", dkReady, dkTotal))
+	}
+	statusVal := strings.TrimSpace(statusLine)
+	if len(degraded) == 0 && len(statusParts) > 0 {
+		statusVal = "Sẵn sàng (" + strings.Join(statusParts, " · ") + ")"
+	} else if len(statusParts) > 0 {
+		statusVal = strings.Join(statusParts, " · ")
+	}
+
+	fields := []DiscordEmbedField{
+		{Name: "Trạng thái", Value: statusVal, Inline: true},
+		{Name: "Uptime", Value: fmt.Sprintf("**%ds**", uptimeSec), Inline: true},
+	}
+	if c := strings.TrimSpace(shutdownCause); c != "" {
+		fields = append(fields, DiscordEmbedField{Name: "Lần tắt trước", Value: c, Inline: false})
+	}
+	if len(degraded) > 0 {
+		fields = append(fields, DiscordEmbedField{Name: "Cần kiểm tra", Value: strings.Join(degraded, ", "), Inline: false})
+	}
+
+	var links []string
+	if u := strings.TrimSpace(tunnels["wavelink"]); u != "" {
+		links = append(links, fmt.Sprintf("[WaveLink](%s)", u))
+	}
+	if u := strings.TrimSpace(tunnels["memostack"]); u != "" {
+		links = append(links, fmt.Sprintf("[MemoStack](%s)", u))
+	}
+	if u := strings.TrimSpace(tunnels["nodepilot"]); u != "" {
+		links = append(links, fmt.Sprintf("[NodePilot](%s)", u))
+	}
+	if u := strings.TrimSpace(tunnels["9router"]); u != "" {
+		links = append(links, fmt.Sprintf("[9Router](%s)", u))
+	}
+	if len(links) > 0 {
+		fields = append(fields, DiscordEmbedField{Name: "Truy cập nhanh", Value: strings.Join(links, " · "), Inline: false})
+	}
+
+	return DiscordEmbed{
+		Title:  title,
+		Color:  color,
+		Fields: fields,
+		Footer: &DiscordEmbedFooter{Text: strings.TrimSpace(detectedAt)},
+	}
 }
 
 func formatBootReportMessageWithMeta(

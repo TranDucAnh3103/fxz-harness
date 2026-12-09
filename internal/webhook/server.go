@@ -285,9 +285,14 @@ func (s *Server) processJob(ctx context.Context, workerID int, ev PREvent) {
 		headBranch, baseBranch, ev.HeadSHA, ev.URL,
 		changedFiles, additions, deletions, 0, 0,
 	)
+	embed := buildPRNotificationEmbed(
+		eventKind, ev.Repo, ev.PRNumber, ev.Title, ev.Author,
+		headBranch, baseBranch, ev.HeadSHA, ev.URL,
+		changedFiles, additions, deletions, 0, 0,
+	)
 
 	if s.notifier != nil {
-		if err := s.notifier.SendAlert(jobCtx, msg); err != nil {
+		if err := s.notifier.SendEmbedAlert(jobCtx, embed); err != nil {
 			s.failedCount.Add(1)
 			s.logger.Error("discord push failed; queuing in outbox", "worker", workerID, "error", err)
 			if s.store != nil {

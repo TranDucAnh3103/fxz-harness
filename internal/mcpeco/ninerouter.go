@@ -352,7 +352,50 @@ func SummarizeQuotaModels(modelIDs []string, maxGroups int) string {
 	return strings.Join(labels, ", ")
 }
 
-// CompactQuotaSummary returns a token-efficient summary (always <3.5 KB) so router_get_quota stays inline without artifact spill.
+// ShortAccountHandle strips email domain suffixes (e.g. "stevejohn0174@gmail.com" -> "stevejohn0174").
+func ShortAccountHandle(account string) string {
+	a := strings.TrimSpace(account)
+	if a == "" {
+		return "default"
+	}
+	if at := strings.IndexByte(a, '@'); at > 0 {
+		return a[:at]
+	}
+	return a
+}
+
+func formatQuotaResetICT(resetAt string) string {
+	s := strings.TrimSpace(resetAt)
+	if s == "" {
+		return ""
+	}
+	loc, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+	if err != nil || loc == nil {
+		loc = time.FixedZone("ICT", 7*3600)
+	}
+	if ts, err := time.Parse(time.RFC3339, s); err == nil {
+		return ts.In(loc).Format("15:04 02/01")
+	}
+	return s
+}
+
+func poolShortTag(models []string, pct float64) string {
+	joined := strings.ToLower(strings.Join(models, " "))
+	switch {
+	case strings.Contains(joined, "claude") && strings.Contains(joined, "gpt"):
+		return fmt.Sprintf("Claude GPT %.0f%%", pct)
+	case strings.Contains(joined, "claude"):
+		return fmt.Sprintf("Claude %.0f%%", pct)
+	case strings.Contains(joined, "weekly"):
+		return fmt.Sprintf("Weekly %.0f%%", pct)
+	case strings.Contains(joined, "session"):
+		return fmt.Sprintf("Session %.0f%%", pct)
+	default:
+		return fmt.Sprintf("%s %.0f%%", SummarizeQuotaModels(models, 1), pct)
+	}
+}
+
+// CompactQuotaSummary returns a token-efficient mobile-friendly summary (always <4 KB) so router_get_quota stays inline.
 func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[string]any {
 	type acctSummary struct {
 		Account      string   `json:"account"`
@@ -374,6 +417,23 @@ func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[strin
 		ModelsSummary string  `json:"models_summary"`
 		rawModels     []string
 	}
+	type primaryPoolInfo struct {
+		Pct           int    `json:"pct"`
+		Tier          string `json:"tier"`
+		ModelCount    int    `json:"model_count"`
+		ResetICT      string `json:"reset_ict,omitempty"`
+		ModelsSummary string `json:"models_summary"`
+	}
+	type accountCard struct {
+		Handle      string          `json:"handle"`
+		Provider    string          `json:"provider"`
+		Status      string          `json:"status"`
+		MinPct      int             `json:"min_pct"`
+		ModelsTotal int             `json:"models_total"`
+		PrimaryPool primaryPoolInfo `json:"primary_pool"`
+		OtherPools  []string        `json:"other_pools,omitempty"`
+	}
+
 	byAcct := make(map[string]*acctSummary)
 	var order []string
 	byPool := make(map[string]*poolSummary)
@@ -441,10 +501,13 @@ func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[strin
 		accounts = append(accounts, byAcct[k])
 	}
 	pools := make([]*poolSummary, 0, len(poolOrder))
+	poolsByAcctKey := make(map[string][]*poolSummary)
 	for _, k := range poolOrder {
 		p := byPool[k]
 		p.ModelsSummary = SummarizeQuotaModels(p.rawModels, 5)
 		pools = append(pools, p)
+		ak := strings.ToLower(p.Provider) + ":" + p.Account
+		poolsByAcctKey[ak] = append(poolsByAcctKey[ak], p)
 	}
 	sort.Slice(pools, func(i, j int) bool {
 		if pools[i].RemainingPct != pools[j].RemainingPct {
@@ -455,11 +518,85 @@ func CompactQuotaSummary(items []QuotaStatusItem, dashboardURL string) map[strin
 		}
 		return pools[i].Account < pools[j].Account
 	})
+
+	var cards []accountCard
+	lowAccounts := 0
+	okAccounts := 0
+	for _, st := range accounts {
+		provLabel := FormatProviderLabel(st.Provider)
+		ak := strings.ToLower(provLabel) + ":" + strings.TrimSpace(st.Account)
+		acctPools := append([]*poolSummary(nil), poolsByAcctKey[ak]...)
+		if len(acctPools) == 0 {
+			continue
+		}
+		// Pick the main pool (largest model count; ties broken by lowest RemainingPct).
+		mainIdx := 0
+		for i := 1; i < len(acctPools); i++ {
+			if acctPools[i].ModelCount > acctPools[mainIdx].ModelCount ||
+				(acctPools[i].ModelCount == acctPools[mainIdx].ModelCount && acctPools[i].RemainingPct < acctPools[mainIdx].RemainingPct) {
+				mainIdx = i
+			}
+		}
+		mainPool := acctPools[mainIdx]
+		var others []string
+		for i, p := range acctPools {
+			if i == mainIdx {
+				continue
+			}
+			if p.RemainingPct < 100 || p.Tier != "ok" {
+				others = append(others, poolShortTag(p.rawModels, p.RemainingPct))
+			}
+		}
+		if len(others) > 3 {
+			others = others[:3]
+		}
+		minPct := int(math.Round(st.MinPct))
+		status := ClassifyQuotaTier(float64(minPct), false)
+		if status == "ok" && mainPool.Tier != "ok" {
+			status = mainPool.Tier
+		}
+		if status == "ok" {
+			okAccounts++
+		} else {
+			lowAccounts++
+		}
+		cards = append(cards, accountCard{
+			Handle:      ShortAccountHandle(st.Account),
+			Provider:    provLabel,
+			Status:      status,
+			MinPct:      minPct,
+			ModelsTotal: st.ModelsTotal,
+			PrimaryPool: primaryPoolInfo{
+				Pct:           int(math.Round(mainPool.RemainingPct)),
+				Tier:          mainPool.Tier,
+				ModelCount:    mainPool.ModelCount,
+				ResetICT:      formatQuotaResetICT(mainPool.ResetAt),
+				ModelsSummary: mainPool.ModelsSummary,
+			},
+			OtherPools: others,
+		})
+	}
+	sort.Slice(cards, func(i, j int) bool {
+		if cards[i].PrimaryPool.Pct != cards[j].PrimaryPool.Pct {
+			return cards[i].PrimaryPool.Pct < cards[j].PrimaryPool.Pct
+		}
+		if cards[i].MinPct != cards[j].MinPct {
+			return cards[i].MinPct < cards[j].MinPct
+		}
+		return cards[i].Handle < cards[j].Handle
+	})
+
 	if len(pools) > 12 {
 		pools = pools[:12]
 	}
 	return map[string]any{
 		"total_entries": len(items),
+		"summary": map[string]int{
+			"total_accounts": len(cards),
+			"low_accounts":   lowAccounts,
+			"ok_accounts":    okAccounts,
+		},
+		"by_account":    cards,
 		"pools":         pools,
 		"accounts":      accounts,
 		"low_models":    lowModels,

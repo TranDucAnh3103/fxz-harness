@@ -147,7 +147,13 @@ func (s *Server) evaluateWatchedPR(ctx context.Context, repo string, pr gitsys.O
 		if notifyCap && s.notifier != nil {
 			capMsg := fmt.Sprintf("⏸️ **Tạm dừng thông báo PR #%d** — `%s`\n> Đã đạt giới hạn **%d/%d** lượt hôm nay (%s). Tiếp tục theo dõi âm thầm tới hết ngày.\n%s",
 				pr.Number, repo, limit, limit, todayICT, pr.URL)
-			s.sendOrOutbox(ctx, capMsg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
+			capEmbed := DiscordEmbed{
+				Title:       fmt.Sprintf("⏸️ Tạm dừng thông báo PR #%d · %s", pr.Number, repo),
+				URL:         strings.TrimSpace(pr.URL),
+				Description: fmt.Sprintf("Đã đạt giới hạn **%d/%d** lượt thông báo hôm nay (%s).\nHệ thống tiếp tục theo dõi âm thầm tới hết ngày.", limit, limit, todayICT),
+				Color:       embedColorAmber,
+			}
+			s.sendEmbedOrOutbox(ctx, capEmbed, capMsg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
 		}
 		return
 	}
@@ -177,9 +183,79 @@ func (s *Server) evaluateWatchedPR(ctx context.Context, repo string, pr gitsys.O
 		headBranch, baseBranch, pr.HeadSHA, pr.URL,
 		changedFiles, additions, deletions, count, limit,
 	)
+	embed := buildPRNotificationEmbed(
+		eventKind, repo, pr.Number, pr.Title, pr.Author,
+		headBranch, baseBranch, pr.HeadSHA, pr.URL,
+		changedFiles, additions, deletions, count, limit,
+	)
 
-	s.sendOrOutbox(ctx, msg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
+	s.sendEmbedOrOutbox(ctx, embed, msg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
 	_ = s.store.SetPRSeenSHA(ctx, repo, pr.Number, pr.HeadSHA)
+}
+
+func buildPRNotificationEmbed(
+	eventKind, repo string, prNum int,
+	title, author, headBranch, baseBranch, headSHA, url string,
+	changedFiles, additions, deletions, dailyCount, dailyLimit int,
+) DiscordEmbed {
+	titleStr := fmt.Sprintf("🔀 %s PR #%d · %s", eventKind, prNum, repo)
+	var desc strings.Builder
+	desc.WriteString(fmt.Sprintf("**%s**\n", strings.TrimSpace(title)))
+
+	var meta []string
+	if strings.TrimSpace(author) != "" {
+		meta = append(meta, "`"+strings.TrimSpace(author)+"`")
+	}
+	if headBranch != "" && baseBranch != "" {
+		meta = append(meta, fmt.Sprintf("`%s → %s`", headBranch, baseBranch))
+	} else if headBranch != "" {
+		meta = append(meta, "`"+headBranch+"`")
+	} else if baseBranch != "" {
+		meta = append(meta, "đích `"+baseBranch+"`")
+	}
+	if shortSHA := strings.TrimSpace(headSHA); shortSHA != "" {
+		if len(shortSHA) > 7 {
+			shortSHA = shortSHA[:7]
+		}
+		meta = append(meta, "`"+shortSHA+"`")
+	}
+	if len(meta) > 0 {
+		desc.WriteString("-# " + strings.Join(meta, " · "))
+	}
+
+	var fields []DiscordEmbedField
+	if changedFiles > 0 || additions > 0 || deletions > 0 {
+		fields = append(fields, DiscordEmbedField{
+			Name:   "Thay đổi",
+			Value:  fmt.Sprintf("**%d tệp** (`+%d` / `-%d`)", changedFiles, additions, deletions),
+			Inline: true,
+		})
+	}
+	var footer *DiscordEmbedFooter
+	if dailyLimit > 0 {
+		footer = &DiscordEmbedFooter{Text: fmt.Sprintf("Lượt %d/%d hôm nay", dailyCount, dailyLimit)}
+	}
+	return DiscordEmbed{
+		Title:       titleStr,
+		URL:         strings.TrimSpace(url),
+		Description: strings.TrimSpace(desc.String()),
+		Color:       embedColorIndigo,
+		Fields:      fields,
+		Footer:      footer,
+	}
+}
+
+func (s *Server) sendEmbedOrOutbox(ctx context.Context, embed DiscordEmbed, fallbackMsg, sourceRef string) {
+	if s.notifier == nil {
+		return
+	}
+	if err := s.notifier.SendEmbedAlert(ctx, embed); err != nil {
+		s.failedCount.Add(1)
+		s.logger.Warn("pr watcher discord push failed; queuing in outbox", "source", sourceRef, "error", err)
+		if s.store != nil {
+			_, _ = s.store.EnqueueOutbox(ctx, "default", fallbackMsg, sourceRef)
+		}
+	}
 }
 
 func formatPRNotification(

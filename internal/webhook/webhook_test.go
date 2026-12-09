@@ -6,7 +6,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,12 +46,8 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"should not be called"}}]}`))
 		case "/discord-hook":
 			body, _ := io.ReadAll(r.Body)
-			var msg struct {
-				Content string `json:"content"`
-			}
-			_ = json.Unmarshal(body, &msg)
 			mu.Lock()
-			discordPayloads = append(discordPayloads, msg.Content)
+			discordPayloads = append(discordPayloads, string(body))
 			mu.Unlock()
 			discordSent.Add(1)
 			w.WriteHeader(http.StatusNoContent)
@@ -62,12 +57,14 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 	}))
 	defer mockBackend.Close()
 
+	n := NewDiscordNotifier(mockBackend.URL+"/discord-hook", "", "", mockBackend.Client())
+	n.SetOwnerUserID("833694103602331688")
 	srv := NewServer(Config{
 		GitHubSecret: "topsecret",
 		GitLabToken:  "glsecret",
 		Store:        st,
 		LLMClient:    llm.NewClient(mockBackend.URL+"/v1", "k", "gpt-4o-mini", mockBackend.Client()),
-		Notifier:     NewDiscordNotifier(mockBackend.URL+"/discord-hook", "", "", mockBackend.Client()),
+		Notifier:     n,
 	})
 	srv.StartWorkers(ctx)
 	defer srv.StopWorkers()
@@ -139,9 +136,10 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 		"PR mới PR #42",
 		"tranducanh3103/harness-agent",
 		"stephen",
-		"`feat/mcp-filter → main`",
+		"feat/mcp-filter → main",
 		"abc1234",
 		"https://github.com/tranducanh3103/harness-agent/pull/42",
+		`"users":["833694103602331688"]`,
 	} {
 		if !strings.Contains(gotPayload, want) {
 			t.Fatalf("expected notification payload to contain %q, got: %s", want, gotPayload)
@@ -250,12 +248,8 @@ func TestEvaluateWatchedPRNotificationOnlyNoLLM(t *testing.T) {
 			http.Error(w, "LLM must not be called for PR notifications", http.StatusInternalServerError)
 		case "/discord-hook":
 			body, _ := io.ReadAll(r.Body)
-			var msg struct {
-				Content string `json:"content"`
-			}
-			_ = json.Unmarshal(body, &msg)
 			mu.Lock()
-			discordPayloads = append(discordPayloads, msg.Content)
+			discordPayloads = append(discordPayloads, string(body))
 			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -300,7 +294,7 @@ func TestEvaluateWatchedPRNotificationOnlyNoLLM(t *testing.T) {
 	if len(discordPayloads) != 3 {
 		t.Fatalf("expected 3 discord notifications (new PR, new commit, cap reached), got %d", len(discordPayloads))
 	}
-	if !strings.Contains(discordPayloads[0], "PR mới PR #7") || !strings.Contains(discordPayloads[0], "`feat/adaptive-memory → main`") {
+	if !strings.Contains(discordPayloads[0], "PR mới PR #7") || !strings.Contains(discordPayloads[0], "feat/adaptive-memory → main") {
 		t.Fatalf("unexpected 1st notification payload: %s", discordPayloads[0])
 	}
 	if !strings.Contains(discordPayloads[1], "Commit mới PR #7") || !strings.Contains(discordPayloads[1], "2222222") {

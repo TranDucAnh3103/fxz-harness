@@ -61,6 +61,7 @@ func main() {
 		os.Getenv("DISCORD_NOTIFY_CHANNEL_ID"),
 		nil,
 	)
+	notifier.SetOwnerUserID(os.Getenv("DISCORD_OWNER_USER_ID"))
 
 	if strings.TrimSpace(*announceVer) != "" {
 		runReleaseAnnounce(ctx, st, notifier, strings.TrimSpace(*announceVer), strings.TrimSpace(*notesFile))
@@ -242,8 +243,13 @@ func runReleaseAnnounce(ctx context.Context, st *store.Store, notifier *webhook.
 		fmt.Printf("Release %s was already announced.\n", ver)
 		return
 	}
-	msg := fmt.Sprintf("🚀 **Cập nhật phiên bản %s**\n%s", ver, body)
-	if err := notifier.SendToChannel(ctx, chID, msg); err != nil {
+	embed := webhook.DiscordEmbed{
+		Title:       fmt.Sprintf("🚀 Cập nhật phiên bản %s", ver),
+		Description: body,
+		Color:       0x5865F2,
+		Footer:      &webhook.DiscordEmbedFooter{Text: "homeserver310306 · FXZ harness"},
+	}
+	if err := notifier.SendEmbedToChannel(ctx, chID, embed); err != nil {
 		fmt.Fprintf(os.Stderr, "send release announcement: %v\n", err)
 		os.Exit(1)
 	}

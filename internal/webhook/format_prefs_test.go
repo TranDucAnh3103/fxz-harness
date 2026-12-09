@@ -1,6 +1,11 @@
 package webhook
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -17,19 +22,23 @@ func TestWatcherFormattersCleanAndGrouped(t *testing.T) {
 
 	// 1. Quota watcher — 13 antigravity models sharing the same pool -> 1 grouped block (plus a red pool rendered first)
 	alerts := []mcpeco.QuotaStatusItem{
-		{Provider: "antigravity", ModelID: "gemini-3.1-flash-image", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-carbon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-carbon-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-carbon-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-hydrogen-xhigh", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-neon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-neon-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-neon-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini-4-neon-xhigh", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
-		{Provider: "antigravity", ModelID: "gemini_session", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-3.1-flash-image", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-carbon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-carbon-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-carbon-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-hydrogen-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-hydrogen-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-hydrogen-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-hydrogen-xhigh", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-neon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-neon-low", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-neon-medium", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-neon-xhigh", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini_session", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+	}
+	qEmbed := buildQuotaAlertEmbed(alerts, loc)
+	if qEmbed.Color != embedColorAmber || !strings.Contains(qEmbed.Description, "**lamphong6769** · Antigravity") || !strings.Contains(qEmbed.Description, "**44%** · 13 model chính") {
+		t.Fatalf("unexpected grouped quota embed: %+v", qEmbed)
 	}
 	for _, prefs := range []store.OutputStylePrefs{noTable, withTable} {
 		qMsg := formatQuotaAlertMessage(alerts, loc, prefs)
@@ -39,9 +48,8 @@ func TestWatcherFormattersCleanAndGrouped(t *testing.T) {
 			}
 		}
 		for _, want := range []string{
-			"**Antigravity** — Còn **44%** (Mức thấp)",
-			"Reset **02:23 10/12**",
-			"Nhóm 13 model dùng chung:",
+			"**lamphong6769** · Antigravity — **44%** (Mức thấp) · 13 model chính",
+			"Reset `02:23 10/12`",
 			"Gemini 4 Hydrogen (4)",
 			"Gemini 4 Neon (4)",
 			"Gemini 4 Carbon (3)",
@@ -54,13 +62,16 @@ func TestWatcherFormattersCleanAndGrouped(t *testing.T) {
 
 	// Mixed tiers: red pool renders before yellow pool.
 	mixedAlerts := append(append([]mcpeco.QuotaStatusItem{}, alerts...),
-		mcpeco.QuotaStatusItem{Provider: "openai", ModelID: "gpt-5-mini", RemainingPct: 10, ResetAt: "2026-12-09T18:00:00Z", StatusTier: "red"},
+		mcpeco.QuotaStatusItem{Provider: "openai", Account: "plus@example.com", ModelID: "gpt-5-mini", RemainingPct: 10, ResetAt: "2026-12-09T18:00:00Z", StatusTier: "red"},
 	)
-	mixedMsg := formatQuotaAlertMessage(mixedAlerts, loc, noTable)
-	redIdx := strings.Index(mixedMsg, "**OpenAI**")
-	yellowIdx := strings.Index(mixedMsg, "**Antigravity**")
+	mixedEmbed := buildQuotaAlertEmbed(mixedAlerts, loc)
+	if mixedEmbed.Color != embedColorRed {
+		t.Fatalf("expected red embed color when red tier present, got %x", mixedEmbed.Color)
+	}
+	redIdx := strings.Index(mixedEmbed.Description, "**plus** · OpenAI")
+	yellowIdx := strings.Index(mixedEmbed.Description, "**lamphong6769** · Antigravity")
 	if redIdx == -1 || yellowIdx == -1 || redIdx > yellowIdx {
-		t.Fatalf("expected red OpenAI pool before yellow Antigravity pool, got:\n%s", mixedMsg)
+		t.Fatalf("expected red OpenAI pool before yellow Antigravity pool, got:\n%s", mixedEmbed.Description)
 	}
 
 	// 2. YouTube watcher
@@ -143,5 +154,41 @@ func TestHealthWatcherFormatsCPUAndDiskWithoutLoadOrSlash(t *testing.T) {
 		if strings.Contains(msg, "Load:") || strings.Contains(msg, "Disk `/`") || strings.Contains(msg, "'/'") {
 			t.Fatalf("message must not contain Load or Disk '/':\n%s", msg)
 		}
+	}
+}
+
+func TestDiscordNotifierEmbedAndOwnerPing(t *testing.T) {
+	var capturedBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		capturedBody = string(raw)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	n := NewDiscordNotifier(srv.URL, "", "", srv.Client())
+	n.SetOwnerUserID("833694103602331688")
+
+	if err := n.SendEmbedAlert(context.Background(), DiscordEmbed{
+		Title:       "🚀 Test Embed",
+		Description: "Mobile card body",
+		Color:       embedColorIndigo,
+		Fields:      []DiscordEmbedField{{Name: "CPU", Value: "12%", Inline: true}},
+	}); err != nil {
+		t.Fatalf("SendEmbedAlert failed: %v", err)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(capturedBody), &parsed); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if parsed["content"] != "-# <@833694103602331688>" {
+		t.Fatalf("expected subtle owner ping content, got %v", parsed["content"])
+	}
+	if !strings.Contains(capturedBody, `"users":["833694103602331688"]`) {
+		t.Fatalf("expected allowed_mentions for owner, got %s", capturedBody)
+	}
+	if !strings.Contains(capturedBody, `"title":"🚀 Test Embed"`) {
+		t.Fatalf("expected embed title, got %s", capturedBody)
 	}
 }

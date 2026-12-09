@@ -14,12 +14,50 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/pkg/textutil"
 )
 
-// DiscordNotifier sends PR review alerts directly to Discord via Webhook URL or Bot REST API.
+const (
+	embedColorRed    = 0xEF4444
+	embedColorAmber  = 0xF59E0B
+	embedColorGreen  = 0x22C55E
+	embedColorIndigo = 0x5865F2
+	embedColorPurple = 0x8B5CF6
+)
+
+// DiscordEmbedField represents one field inside a Discord Rich Embed card.
+type DiscordEmbedField struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Inline bool   `json:"inline,omitempty"`
+}
+
+// DiscordEmbedFooter renders subtle footer text on a Discord Rich Embed card.
+type DiscordEmbedFooter struct {
+	Text string `json:"text"`
+}
+
+// DiscordEmbed models a Discord Rich Embed payload for clean mobile-friendly alerts.
+type DiscordEmbed struct {
+	Title       string              `json:"title,omitempty"`
+	Description string              `json:"description,omitempty"`
+	URL         string              `json:"url,omitempty"`
+	Color       int                 `json:"color,omitempty"`
+	Timestamp   string              `json:"timestamp,omitempty"`
+	Fields      []DiscordEmbedField `json:"fields,omitempty"`
+	Footer      *DiscordEmbedFooter `json:"footer,omitempty"`
+}
+
+// DiscordAllowedMentions explicitly whitelists which users/roles trigger unread badge notifications.
+type DiscordAllowedMentions struct {
+	Parse []string `json:"parse"`
+	Users []string `json:"users,omitempty"`
+}
+
+// DiscordNotifier sends alerts directly to Discord via Webhook URL or Bot REST API.
 type DiscordNotifier struct {
-	webhookURL string
-	botToken   string
-	channelID  string
-	httpClient *http.Client
+	webhookURL  string
+	botToken    string
+	channelID   string
+	ownerUserID string
+	httpClient  *http.Client
 }
 
 // NewDiscordNotifier builds a Discord push client using Webhook URL (preferred) or Bot Token + Channel ID.
@@ -35,6 +73,36 @@ func NewDiscordNotifier(webhookURL, botToken, channelID string, httpClient *http
 	}
 }
 
+// SetOwnerUserID configures the Discord owner user ID mentioned subtly (`-# <@id>`)
+// so proactive alerts and questions trigger Discord's red unread counter badge.
+func (d *DiscordNotifier) SetOwnerUserID(userID string) {
+	if d == nil {
+		return
+	}
+	d.ownerUserID = strings.TrimSpace(userID)
+}
+
+func (d *DiscordNotifier) ownerPingContent(base string) (string, *DiscordAllowedMentions) {
+	id := strings.TrimSpace(d.ownerUserID)
+	if id == "" {
+		return base, nil
+	}
+	am := &DiscordAllowedMentions{
+		Parse: []string{},
+		Users: []string{id},
+	}
+	tag := "<@" + id + ">"
+	if strings.Contains(base, tag) || strings.Contains(base, "<@!"+id+">") {
+		return base, am
+	}
+	pingLine := "-# " + tag
+	if strings.TrimSpace(base) == "" {
+		return pingLine, am
+	}
+	combined := textutil.TruncateUTF8(base, 1950-len(pingLine)-2) + "\n" + pingLine
+	return combined, am
+}
+
 // SendAlert posts a concise message capped to Discord's 2000-char limit to the default channel/webhook.
 func (d *DiscordNotifier) SendAlert(ctx context.Context, message string) error {
 	return d.SendToChannel(ctx, d.channelID, message)
@@ -43,7 +111,65 @@ func (d *DiscordNotifier) SendAlert(ctx context.Context, message string) error {
 // SendToChannel posts a capped message directly to targetChannelID (falling back to webhookURL if no botToken).
 func (d *DiscordNotifier) SendToChannel(ctx context.Context, targetChannelID, message string) error {
 	content := textutil.TruncateUTF8(textutil.LimitDiscordLinkEmbeds(message, 1), 1950)
-	payload, err := json.Marshal(map[string]string{"content": content})
+	content, allowed := d.ownerPingContent(content)
+	body := map[string]any{
+		"content": content,
+	}
+	if allowed != nil {
+		body["allowed_mentions"] = allowed
+	}
+	return d.postJSON(ctx, targetChannelID, body)
+}
+
+// SendEmbedAlert posts a Rich Embed card to the default channel/webhook.
+func (d *DiscordNotifier) SendEmbedAlert(ctx context.Context, embed DiscordEmbed) error {
+	return d.SendEmbedToChannel(ctx, d.channelID, embed)
+}
+
+// SendEmbedToChannel posts a Rich Embed card (with subtle owner ping for red badge counter) to targetChannelID.
+func (d *DiscordNotifier) SendEmbedToChannel(ctx context.Context, targetChannelID string, embed DiscordEmbed) error {
+	norm := sanitizeEmbed(embed)
+	pingContent, allowed := d.ownerPingContent("")
+	body := map[string]any{
+		"embeds": []DiscordEmbed{norm},
+	}
+	if pingContent != "" {
+		body["content"] = pingContent
+	}
+	if allowed != nil {
+		body["allowed_mentions"] = allowed
+	}
+	return d.postJSON(ctx, targetChannelID, body)
+}
+
+func sanitizeEmbed(e DiscordEmbed) DiscordEmbed {
+	e.Title = textutil.TruncateUTF8(strings.TrimSpace(e.Title), 256)
+	e.Description = textutil.TruncateUTF8(strings.TrimSpace(e.Description), 3800)
+	e.URL = strings.TrimSpace(e.URL)
+	if len(e.Fields) > 25 {
+		e.Fields = e.Fields[:25]
+	}
+	for i := range e.Fields {
+		e.Fields[i].Name = textutil.TruncateUTF8(strings.TrimSpace(e.Fields[i].Name), 256)
+		if e.Fields[i].Name == "" {
+			e.Fields[i].Name = "\u200b"
+		}
+		e.Fields[i].Value = textutil.TruncateUTF8(strings.TrimSpace(e.Fields[i].Value), 1000)
+		if e.Fields[i].Value == "" {
+			e.Fields[i].Value = "-"
+		}
+	}
+	if e.Footer != nil {
+		e.Footer.Text = textutil.TruncateUTF8(strings.TrimSpace(e.Footer.Text), 2048)
+		if e.Footer.Text == "" {
+			e.Footer = nil
+		}
+	}
+	return e
+}
+
+func (d *DiscordNotifier) postJSON(ctx context.Context, targetChannelID string, body map[string]any) error {
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("marshal discord alert: %w", err)
 	}
@@ -79,8 +205,8 @@ func (d *DiscordNotifier) SendToChannel(ctx context.Context, targetChannelID, me
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := httputil.ReadBounded(resp.Body, 64*1024)
-		return fmt.Errorf("discord api error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		respBody, _ := httputil.ReadBounded(resp.Body, 64*1024)
+		return fmt.Errorf("discord api error (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
 }

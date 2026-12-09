@@ -83,12 +83,54 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 		byChannel[ch] = append(byChannel[ch], r)
 	}
 
-	prefs := s.store.GetOutputStylePrefs(pollCtx)
 	for chID, items := range byChannel {
-		msg := formatYouTubeSyncMessage(items, prefs)
-		if err := s.notifier.SendToChannel(pollCtx, chID, msg); err != nil {
+		embed := buildYouTubeSyncEmbed(items)
+		if err := s.notifier.SendEmbedToChannel(pollCtx, chID, embed); err != nil {
 			s.logger.Warn("youtube watcher notify failed", "channel_id", chID, "error", err)
 		}
+	}
+}
+
+func buildYouTubeSyncEmbed(items []mcpeco.SyncResult) DiscordEmbed {
+	var desc strings.Builder
+	for _, it := range items {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = it.VideoID
+		}
+		switch it.Status {
+		case "duplicate":
+			desc.WriteString(fmt.Sprintf("• **%s** — Đã có sẵn\n", title))
+		case "failed":
+			errTxt := strings.TrimSpace(it.Error)
+			if errTxt == "" {
+				errTxt = "Không rõ nguyên nhân"
+			}
+			desc.WriteString(fmt.Sprintf("• **%s** — Lỗi: `%s`\n", title, trimRunes(errTxt, 100)))
+		default:
+			var meta []string
+			if cat := strings.TrimSpace(it.CategoryName); cat != "" && cat != "-" {
+				meta = append(meta, cat)
+			}
+			if len(it.Tags) > 0 {
+				meta = append(meta, strings.Join(it.Tags, ", "))
+			}
+			metaStr := "Đã nhập"
+			if len(meta) > 0 {
+				metaStr = "Đã nhập · " + strings.Join(meta, " · ")
+			}
+			if u := strings.TrimSpace(it.WebURL); u != "" {
+				desc.WriteString(fmt.Sprintf("• [%s](%s) — %s\n", title, u, metaStr))
+			} else {
+				desc.WriteString(fmt.Sprintf("• **%s** — %s\n", title, metaStr))
+			}
+		}
+	}
+	desc.WriteString(fmt.Sprintf("\n[Mở trình phát WaveLink](%s)", mcpeco.WaveLinkFrontendURL))
+	return DiscordEmbed{
+		Title:       fmt.Sprintf("🎵 Đồng bộ YouTube → WaveLink (%d video)", len(items)),
+		Description: strings.TrimSpace(desc.String()),
+		Color:       embedColorPurple,
 	}
 }
 
