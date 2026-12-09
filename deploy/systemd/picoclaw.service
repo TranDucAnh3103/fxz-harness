@@ -1,7 +1,7 @@
 [Unit]
 Description=PicoClaw AI Agent Gateway (Discord + Realtime Voice + Encrypted IPC + Unified MCP)
-After=network-online.target tailscaled.service 9router.service webhook-bridge.service
-Wants=network-online.target 9router.service webhook-bridge.service
+After=network.target 9router.service webhook-bridge.service
+Wants=9router.service webhook-bridge.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

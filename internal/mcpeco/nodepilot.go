@@ -40,12 +40,10 @@ var (
 		"cloudflared-homeserver": true,
 	}
 	allowedDockerContainers = map[string]bool{
-		"wavelink-backend":     true,
-		"memostack-api":        true,
-		"memostack-db":         true,
-		"memostack-nginx":      true,
-		"wavelink-watchtower":  true,
-		"nodepilot-watchtower": true,
+		"wavelink-backend":      true,
+		"memostack-api":         true,
+		"memostack-db":          true,
+		"homeserver-watchtower": true,
 	}
 	tunnelRegex = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 )
@@ -76,7 +74,7 @@ func NewNodePilotClient(v *vault.Vault, st *store.Store, hsccDBPath, ownerUserID
 
 // Overview returns live NodePilot targets, systemd states, Docker containers, images, and tunnel URLs.
 func (c *NodePilotClient) Overview(ctx context.Context) (map[string]any, error) {
-	services := []string{"9router", "picoclaw", "webhook-bridge", "mysql", "docker", "hscc-api", "cloudflared-homeserver"}
+	services := []string{"9router", "webhook-bridge", "picoclaw", "tailscaled", "nginx", "cloudflared-homeserver", "mysql", "docker", "hscc-api"}
 	svcStates := systemctlIsActiveBatch(ctx, services)
 
 	var containers, images []string
