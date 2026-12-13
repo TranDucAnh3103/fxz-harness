@@ -158,10 +158,10 @@ func TestHealthWatcherFormatsCPUAndDiskWithoutLoadOrSlash(t *testing.T) {
 }
 
 func TestDiscordNotifierEmbedAndOwnerPing(t *testing.T) {
-	var capturedBody string
+	var capturedBodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		capturedBody = string(raw)
+		capturedBodies = append(capturedBodies, string(raw))
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
@@ -169,6 +169,7 @@ func TestDiscordNotifierEmbedAndOwnerPing(t *testing.T) {
 	n := NewDiscordNotifier(srv.URL, "", "", srv.Client())
 	n.SetOwnerUserID("833694103602331688")
 
+	// 1. Auto-derived preview from Title in Style 1 (preview · <@id>, no -# prefix) + auto timestamp.
 	if err := n.SendEmbedAlert(context.Background(), DiscordEmbed{
 		Title:       "🚀 Test Embed",
 		Description: "Mobile card body",
@@ -179,16 +180,101 @@ func TestDiscordNotifierEmbedAndOwnerPing(t *testing.T) {
 	}
 
 	var parsed map[string]any
-	if err := json.Unmarshal([]byte(capturedBody), &parsed); err != nil {
+	if err := json.Unmarshal([]byte(capturedBodies[0]), &parsed); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	if parsed["content"] != "-# <@833694103602331688>" {
-		t.Fatalf("expected subtle owner ping content, got %v", parsed["content"])
+	wantContent := "🚀 Test Embed · <@833694103602331688>"
+	if parsed["content"] != wantContent {
+		t.Fatalf("expected Style 1 preview content %q, got %v", wantContent, parsed["content"])
 	}
-	if !strings.Contains(capturedBody, `"users":["833694103602331688"]`) {
-		t.Fatalf("expected allowed_mentions for owner, got %s", capturedBody)
+	if strings.Contains(capturedBodies[0], `"NotificationPreview"`) {
+		t.Fatalf("NotificationPreview must not be serialized into Discord JSON, got %s", capturedBodies[0])
 	}
-	if !strings.Contains(capturedBody, `"title":"🚀 Test Embed"`) {
-		t.Fatalf("expected embed title, got %s", capturedBody)
+	if !strings.Contains(capturedBodies[0], `"users":["833694103602331688"]`) {
+		t.Fatalf("expected allowed_mentions for owner, got %s", capturedBodies[0])
+	}
+	if !strings.Contains(capturedBodies[0], `"title":"🚀 Test Embed"`) {
+		t.Fatalf("expected embed title, got %s", capturedBodies[0])
+	}
+	if !strings.Contains(capturedBodies[0], `"timestamp":"`) {
+		t.Fatalf("expected automatic UTC RFC3339 timestamp in embed, got %s", capturedBodies[0])
+	}
+
+	// 2. Explicit NotificationPreview strips markdown/links and caps cleanly without -# prefix.
+	longPreview := "**Cảnh báo** [homeserver](https://example.com) `disk` " + strings.Repeat("abc ", 40)
+	if err := n.SendEmbedAlert(context.Background(), DiscordEmbed{
+		Title:               "Ignored Title",
+		Description:         "Body",
+		NotificationPreview: longPreview,
+	}); err != nil {
+		t.Fatalf("SendEmbedAlert with explicit preview failed: %v", err)
+	}
+	var parsed2 map[string]any
+	if err := json.Unmarshal([]byte(capturedBodies[1]), &parsed2); err != nil {
+		t.Fatalf("unmarshal 2nd payload: %v", err)
+	}
+	gotContent2, _ := parsed2["content"].(string)
+	if strings.HasPrefix(gotContent2, "-# ") {
+		t.Fatalf("Style 1 content must not start with '-# ', got %q", gotContent2)
+	}
+	if !strings.HasSuffix(gotContent2, " · <@833694103602331688>") {
+		t.Fatalf("expected owner ping suffix in %q", gotContent2)
+	}
+	if strings.Contains(gotContent2, "**") || strings.Contains(gotContent2, "`") || strings.Contains(gotContent2, "https://") {
+		t.Fatalf("expected markdown/link stripped in preview, got %q", gotContent2)
+	}
+	previewPart := strings.TrimSuffix(gotContent2, " · <@833694103602331688>")
+	if len([]rune(previewPart)) > maxEmbedPreviewRunes {
+		t.Fatalf("expected preview <= %d runes, got %d (%q)", maxEmbedPreviewRunes, len([]rune(previewPart)), previewPart)
+	}
+}
+
+func TestEmbedBuildersPopulateCleanNotificationPreview(t *testing.T) {
+	loc := time.FixedZone("ICT", 7*3600)
+
+	qEmbed := buildQuotaAlertEmbed([]mcpeco.QuotaStatusItem{
+		{Provider: "openai", Account: "plus@example.com", ModelID: "gpt-5-mini", RemainingPct: 10, ResetAt: "2026-12-09T18:00:00Z", StatusTier: "red"},
+		{Provider: "antigravity", Account: "lamphong6769@gmail.com", ModelID: "gemini-4-neon-high", RemainingPct: 44, ResetAt: "2026-12-09T19:23:00Z", StatusTier: "yellow"},
+	}, loc)
+	for _, want := range []string{"Quota 9Router sắp cạn", "plus 10%", "lamphong6769 44%"} {
+		if !strings.Contains(qEmbed.NotificationPreview, want) {
+			t.Fatalf("quota preview missing %q: %q", want, qEmbed.NotificationPreview)
+		}
+	}
+
+	v := gitsys.SystemVitals{Hostname: "homeserver310306", CPUUsedPct: 24.5, RAMTotalMiB: 3594, RAMUsedMiB: 1284, RAMAvailMiB: 2310, DiskUsedPct: 87.6}
+	hAlert := buildHealthAlertEmbed(v, evaluateHealthIssues(v))
+	if !strings.Contains(hAlert.NotificationPreview, "Cảnh báo homeserver310306") || !strings.Contains(hAlert.NotificationPreview, "87.6%") || strings.Contains(hAlert.NotificationPreview, "**") {
+		t.Fatalf("unexpected health alert preview: %q", hAlert.NotificationPreview)
+	}
+	hRec := buildHealthRecoveryEmbed(v)
+	if !strings.Contains(hRec.NotificationPreview, "Hệ thống ổn định") || !strings.Contains(hRec.NotificationPreview, "CPU 24%") {
+		t.Fatalf("unexpected health recovery preview: %q", hRec.NotificationPreview)
+	}
+
+	bOK := buildBootReportEmbed(5, "2026-12-09 22:15:00 ICT", 48, "", "OK", nil, []string{"9router=active"}, []string{"wavelink-backend=up"})
+	if !strings.Contains(bOK.NotificationPreview, "khởi động lại (#5)") || !strings.Contains(bOK.NotificationPreview, "1/1 dịch vụ, 1/1 Docker sẵn sàng") {
+		t.Fatalf("unexpected boot OK preview: %q", bOK.NotificationPreview)
+	}
+	bDeg := buildBootReportEmbed(6, "2026-12-09 22:20:00 ICT", 60, "", "Warn", nil, []string{"hscc-api=activating"}, []string{"memostack-api=unhealthy"})
+	if !strings.Contains(bDeg.NotificationPreview, "2 mục cần kiểm tra") || !strings.Contains(bDeg.NotificationPreview, "hscc-api") {
+		t.Fatalf("unexpected boot degraded preview: %q", bDeg.NotificationPreview)
+	}
+
+	prEmbed := buildPRNotificationEmbed("PR mới", "tranducanh3103/harness-agent", 42, "Add MCP pre-filter", "stephen", "feat", "main", "abc1234", "https://github.com/a/b/pull/42", 2, 10, 3, 1, 5)
+	if !strings.Contains(prEmbed.NotificationPreview, "PR mới #42 (harness-agent): Add MCP pre-filter · stephen") {
+		t.Fatalf("unexpected PR preview: %q", prEmbed.NotificationPreview)
+	}
+
+	yt1 := buildYouTubeSyncEmbed([]mcpeco.SyncResult{{VideoID: "v1", Title: "Lo-fi Coding Mix", Status: "imported"}})
+	if yt1.NotificationPreview != "🎵 WaveLink đã nhập: Lo-fi Coding Mix" {
+		t.Fatalf("unexpected 1-item YouTube preview: %q", yt1.NotificationPreview)
+	}
+	ytMulti := buildYouTubeSyncEmbed([]mcpeco.SyncResult{
+		{VideoID: "v1", Title: "A", Status: "imported"},
+		{VideoID: "v2", Title: "B", Status: "failed"},
+	})
+	if !strings.Contains(ytMulti.NotificationPreview, "2 video (1 nhập, 1 lỗi)") {
+		t.Fatalf("unexpected multi-item YouTube preview: %q", ytMulti.NotificationPreview)
 	}
 }

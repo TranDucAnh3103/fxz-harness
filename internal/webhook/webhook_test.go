@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -144,6 +145,14 @@ func TestWebhookSignatureAndEndToEndFlow(t *testing.T) {
 		if !strings.Contains(gotPayload, want) {
 			t.Fatalf("expected notification payload to contain %q, got: %s", want, gotPayload)
 		}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(gotPayload), &decoded); err != nil {
+		t.Fatalf("unmarshal webhook discord payload: %v", err)
+	}
+	wantContent := "🔀 PR mới #42 (harness-agent): Add MCP pre-filter · stephen · <@833694103602331688>"
+	if decoded["content"] != wantContent {
+		t.Fatalf("expected content %q, got %v", wantContent, decoded["content"])
 	}
 }
 

@@ -337,11 +337,36 @@ func buildBootReportEmbed(
 		fields = append(fields, DiscordEmbedField{Name: "Truy cập nhanh", Value: strings.Join(links, " · "), Inline: false})
 	}
 
+	var previewParts []string
+	if svcTotal > 0 {
+		previewParts = append(previewParts, fmt.Sprintf("%d/%d dịch vụ", svcReady, svcTotal))
+	}
+	if dkTotal > 0 {
+		previewParts = append(previewParts, fmt.Sprintf("%d/%d Docker", dkReady, dkTotal))
+	}
+	preview := fmt.Sprintf("🚀 Homeserver khởi động lại (#%d)", rowID)
+	if len(degraded) == 0 {
+		if len(previewParts) > 0 {
+			preview = fmt.Sprintf("🚀 Homeserver khởi động lại (#%d) · %s sẵn sàng", rowID, strings.Join(previewParts, ", "))
+		} else {
+			preview = fmt.Sprintf("🚀 Homeserver khởi động lại (#%d) · Đã sẵn sàng", rowID)
+		}
+	} else {
+		shown := degraded
+		extra := ""
+		if len(shown) > 2 {
+			extra = fmt.Sprintf(", +%d", len(shown)-2)
+			shown = shown[:2]
+		}
+		preview = fmt.Sprintf("⚠️ Homeserver khởi động lại (#%d) · %d mục cần kiểm tra: %s%s", rowID, len(degraded), strings.Join(shown, ", "), extra)
+	}
+
 	return DiscordEmbed{
-		Title:  title,
-		Color:  color,
-		Fields: fields,
-		Footer: &DiscordEmbedFooter{Text: strings.TrimSpace(detectedAt)},
+		Title:               title,
+		Color:               color,
+		Fields:              fields,
+		Footer:              &DiscordEmbedFooter{Text: strings.TrimSpace(detectedAt)},
+		NotificationPreview: preview,
 	}
 }
 

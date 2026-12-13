@@ -115,24 +115,46 @@ func healthVitalsFields(v gitsys.SystemVitals) []DiscordEmbedField {
 }
 
 func buildHealthRecoveryEmbed(v gitsys.SystemVitals) DiscordEmbed {
+	ramUsed := v.RAMUsedMiB
+	if ramUsed == 0 && v.RAMTotalMiB >= v.RAMAvailMiB {
+		ramUsed = v.RAMTotalMiB - v.RAMAvailMiB
+	}
+	ramPct := v.RAMUsedPct
+	if ramPct == 0 && v.RAMTotalMiB > 0 {
+		ramPct = float64(ramUsed) * 100.0 / float64(v.RAMTotalMiB)
+	}
 	return DiscordEmbed{
-		Title:       fmt.Sprintf("✅ Hệ thống đã ổn định · %s", v.Hostname),
-		Description: "Tất cả tài nguyên và dịch vụ lõi đều đang hoạt động bình thường.",
-		Color:       embedColorGreen,
-		Fields:      healthVitalsFields(v),
+		Title:               fmt.Sprintf("✅ Hệ thống đã ổn định · %s", v.Hostname),
+		Description:         "Tất cả tài nguyên và dịch vụ lõi đều đang hoạt động bình thường.",
+		Color:               embedColorGreen,
+		Fields:              healthVitalsFields(v),
+		NotificationPreview: fmt.Sprintf("✅ Hệ thống ổn định · %s (CPU %.0f%% · RAM %.0f%% · Disk %.0f%%)", v.Hostname, v.CPUUsedPct, ramPct, v.DiskUsedPct),
 	}
 }
 
 func buildHealthAlertEmbed(v gitsys.SystemVitals, issues []string) DiscordEmbed {
 	var desc strings.Builder
-	for _, iss := range issues {
+	var previewParts []string
+	for idx, iss := range issues {
 		desc.WriteString("• " + iss + "\n")
+		if idx < 2 {
+			previewParts = append(previewParts, cleanNotificationPreview(iss, 60))
+		}
+	}
+	preview := fmt.Sprintf("⚠️ Cảnh báo hệ thống · %s", v.Hostname)
+	if len(previewParts) > 0 {
+		extra := ""
+		if len(issues) > 2 {
+			extra = fmt.Sprintf(" (+%d)", len(issues)-2)
+		}
+		preview = fmt.Sprintf("⚠️ Cảnh báo %s: %s%s", v.Hostname, strings.Join(previewParts, " · "), extra)
 	}
 	return DiscordEmbed{
-		Title:       fmt.Sprintf("⚠️ Cảnh báo hệ thống · %s", v.Hostname),
-		Description: strings.TrimSpace(desc.String()),
-		Color:       embedColorAmber,
-		Fields:      healthVitalsFields(v),
+		Title:               fmt.Sprintf("⚠️ Cảnh báo hệ thống · %s", v.Hostname),
+		Description:         strings.TrimSpace(desc.String()),
+		Color:               embedColorAmber,
+		Fields:              healthVitalsFields(v),
+		NotificationPreview: preview,
 	}
 }
 func formatHealthVitalsLine(v gitsys.SystemVitals) string {

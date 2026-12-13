@@ -188,11 +188,32 @@ func buildQuotaAlertEmbed(alerts []mcpeco.QuotaStatusItem, loc *time.Location) D
 		}
 	}
 
+	var previewParts []string
+	for i, g := range groups {
+		if i >= 2 {
+			break
+		}
+		label := g.provider
+		if g.account != "" && g.account != "default" {
+			label = g.account
+		}
+		previewParts = append(previewParts, fmt.Sprintf("%s %d%%", label, g.remainingPct))
+	}
+	preview := title
+	if len(previewParts) > 0 {
+		extra := ""
+		if len(groups) > 2 {
+			extra = fmt.Sprintf(", +%d khác", len(groups)-2)
+		}
+		preview = fmt.Sprintf("%s: %s%s", title, strings.Join(previewParts, ", "), extra)
+	}
+
 	return DiscordEmbed{
-		Title:       title,
-		Description: strings.TrimSpace(desc.String()),
-		Color:       color,
-		Footer:      &DiscordEmbedFooter{Text: "Gõ /quota để xem toàn bộ tài khoản"},
+		Title:               title,
+		Description:         strings.TrimSpace(desc.String()),
+		Color:               color,
+		Footer:              &DiscordEmbedFooter{Text: "Gõ /quota để xem toàn bộ tài khoản"},
+		NotificationPreview: preview,
 	}
 }
 

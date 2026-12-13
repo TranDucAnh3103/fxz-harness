@@ -244,10 +244,11 @@ func runReleaseAnnounce(ctx context.Context, st *store.Store, notifier *webhook.
 		return
 	}
 	embed := webhook.DiscordEmbed{
-		Title:       fmt.Sprintf("🚀 Cập nhật phiên bản %s", ver),
-		Description: body,
-		Color:       0x5865F2,
-		Footer:      &webhook.DiscordEmbedFooter{Text: "homeserver310306 · FXZ harness"},
+		Title:               fmt.Sprintf("🚀 Cập nhật phiên bản %s", ver),
+		Description:         body,
+		Color:               0x5865F2,
+		Footer:              &webhook.DiscordEmbedFooter{Text: "homeserver310306 · FXZ harness"},
+		NotificationPreview: fmt.Sprintf("🚀 Phát hành FXZ harness %s trên homeserver310306", ver),
 	}
 	if err := notifier.SendEmbedToChannel(ctx, chID, embed); err != nil {
 		fmt.Fprintf(os.Stderr, "send release announcement: %v\n", err)
