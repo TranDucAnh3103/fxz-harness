@@ -1,23 +1,22 @@
 # Release Notes — FXZ harness (`homeserver310306`)
 
-Phiên bản hiện tại: **`v1.7.2`** (`2026-12-10`)
+Phiên bản hiện tại: **`v1.7.3`** (`2026-12-13`)
 Host: `homeserver310306` (`NO AVX`, `GOAMD64=v1 CGO_ENABLED=0`) · Đồng bộ kênh: Discord (`Chronos` & `webhook-bridge`)
 
 ---
 
-## Bản phát hành mới nhất: `v1.7.2`
+## Bản phát hành mới nhất: `v1.7.3`
 
-### 1. Hiện thông báo đếm số đỏ trên kênh Discord (`🔴 1`)
-- Gắn ping gọn `-# <@833694103602331688>` (với `allowed_mentions`) cho mọi thông báo tự động từ `webhook-bridge` cũng như các tin trả lời slash command, báo cáo định kỳ và câu hỏi cần Stephen xác nhận từ `picoclaw`.
-- Phản hồi tạm `Đang xử lý ...` của slash command chuyển sang `ephemeral` (không còn làm loãng kênh).
+### 1. Tiêu đề Thông báo Discord ngoài màn hình (Kiểu 1) & Embed Timestamp
+- `webhook-bridge` hiển thị dòng tóm tắt sạch không tiền tố `-# ` đặt trước `<@833694103602331688>` (`NotificationPreview`, lọc markdown, tối đa `120` ký tự, tự fallback từ `Title`/`Description`) trên toàn bộ 6 luồng Rich Embed (`quota`, `health`, `boot`, `pr`/webhook, `youtube`, release), kèm `Timestamp` UTC RFC3339 tự động.
 
-### 2. Native Rich Embed Cards & Giao diện Mobile-First
-- **Thẻ Rich Embed có viền màu:** Cảnh báo quota, sức khỏe VPS, khởi động lại, YouTube → WaveLink, GitHub PR và thông báo release dùng Discord Embed chuẩn, gọn gàng và dễ quét ngay trên điện thoại.
-- **Thiết kế lại `/quota` (`by_account` + `summary`):** Tự động nhóm theo tài khoản (handle rút gọn), tách 2 nhóm **Cần chú ý** (`red`/`yellow`) và **Ổn định** (`ok`), loại bỏ tường chữ xám trong `>` blockquote.
+### 2. Streaming Thông minh & Không Spam Ping trên `picoclaw`
+- Đệm dòng tiêu đề đầu tiên (`\n` >= `20` ký tự hoặc >= `60` ký tự) trước khi gửi tin streaming đầu tiên; `chunks[1:]` không ping lại owner và loại bỏ dòng trống đầu tin trong `ensureOwnerPing`.
 
 ---
 
-## Lịch sử các bản gần đây (`v1.6.0` – `v1.7.1`)
+## Lịch sử các bản gần đây (`v1.6.0` – `v1.7.2`)
+- **`v1.7.2`**: Thông báo đếm số đỏ `🔴 1` (`-# <@ownerID>`), chuyển 6 cảnh báo sang Native Rich Embed Cards, thiết kế lại `/quota` Mobile-First (`by_account` + `summary`) và chuyển slash ack sang `ephemeral`. Xem `releases/v1.7.2.md`.
 - **`v1.7.1`**: Gộp model dùng chung quota pool 9Router, bỏ tiền tố `[FXZ harness]` và `[OK]/[WARN]/[ERR]`, mở khóa emoji tự nhiên, chuyển mẫu sang Fallback-Only. Xem `releases/v1.7.1.md`.
 - **`v1.7.0`**: Đồng bộ YouTube → WaveLink chia chunk 10 video (`yt_playlist_chunks`, chỉ bật `skip=1` khi đủ 10/10); MemoStack chia chunk 10 ghi chú theo thư mục/tag/tên (`NoteChunk`, `/api/notes/chunks/*`, `memo_chunks`, `memo_merge_notes`). Xem `releases/v1.7.0.md`.
 - **`v1.6.2`**: Lưu khóa riêng `AGE-SECRET-KEY-1...` mã hóa AES-256-GCM trong `vault.enc` (`--import-backup-key-stdin`), kiểm thử backup & khôi phục 3 hệ thống thực tế. Xem `releases/v1.6.2.md`.

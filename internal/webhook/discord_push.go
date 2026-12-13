@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,12 +16,15 @@ import (
 )
 
 const (
-	embedColorRed    = 0xEF4444
-	embedColorAmber  = 0xF59E0B
-	embedColorGreen  = 0x22C55E
-	embedColorIndigo = 0x5865F2
-	embedColorPurple = 0x8B5CF6
+	embedColorRed        = 0xEF4444
+	embedColorAmber      = 0xF59E0B
+	embedColorGreen      = 0x22C55E
+	embedColorIndigo     = 0x5865F2
+	embedColorPurple     = 0x8B5CF6
+	maxEmbedPreviewRunes = 120
 )
+
+var mdLinkRegex = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
 // DiscordEmbedField represents one field inside a Discord Rich Embed card.
 type DiscordEmbedField struct {
@@ -36,13 +40,14 @@ type DiscordEmbedFooter struct {
 
 // DiscordEmbed models a Discord Rich Embed payload for clean mobile-friendly alerts.
 type DiscordEmbed struct {
-	Title       string              `json:"title,omitempty"`
-	Description string              `json:"description,omitempty"`
-	URL         string              `json:"url,omitempty"`
-	Color       int                 `json:"color,omitempty"`
-	Timestamp   string              `json:"timestamp,omitempty"`
-	Fields      []DiscordEmbedField `json:"fields,omitempty"`
-	Footer      *DiscordEmbedFooter `json:"footer,omitempty"`
+	Title               string              `json:"title,omitempty"`
+	Description         string              `json:"description,omitempty"`
+	URL                 string              `json:"url,omitempty"`
+	Color               int                 `json:"color,omitempty"`
+	Timestamp           string              `json:"timestamp,omitempty"`
+	Fields              []DiscordEmbedField `json:"fields,omitempty"`
+	Footer              *DiscordEmbedFooter `json:"footer,omitempty"`
+	NotificationPreview string              `json:"-"`
 }
 
 // DiscordAllowedMentions explicitly whitelists which users/roles trigger unread badge notifications.
@@ -110,7 +115,8 @@ func (d *DiscordNotifier) SendAlert(ctx context.Context, message string) error {
 
 // SendToChannel posts a capped message directly to targetChannelID (falling back to webhookURL if no botToken).
 func (d *DiscordNotifier) SendToChannel(ctx context.Context, targetChannelID, message string) error {
-	content := textutil.TruncateUTF8(textutil.LimitDiscordLinkEmbeds(message, 1), 1950)
+	trimmed := strings.TrimLeft(message, "\r\n")
+	content := textutil.TruncateUTF8(textutil.LimitDiscordLinkEmbeds(trimmed, 1), 1950)
 	content, allowed := d.ownerPingContent(content)
 	body := map[string]any{
 		"content": content,
@@ -126,20 +132,83 @@ func (d *DiscordNotifier) SendEmbedAlert(ctx context.Context, embed DiscordEmbed
 	return d.SendEmbedToChannel(ctx, d.channelID, embed)
 }
 
-// SendEmbedToChannel posts a Rich Embed card (with subtle owner ping for red badge counter) to targetChannelID.
+// SendEmbedToChannel posts a Rich Embed card (with a clean notification preview + owner ping) to targetChannelID.
 func (d *DiscordNotifier) SendEmbedToChannel(ctx context.Context, targetChannelID string, embed DiscordEmbed) error {
 	norm := sanitizeEmbed(embed)
-	pingContent, allowed := d.ownerPingContent("")
+	if strings.TrimSpace(norm.Timestamp) == "" {
+		norm.Timestamp = time.Now().UTC().Format(time.RFC3339)
+	}
 	body := map[string]any{
 		"embeds": []DiscordEmbed{norm},
 	}
-	if pingContent != "" {
-		body["content"] = pingContent
-	}
-	if allowed != nil {
+	if id := strings.TrimSpace(d.ownerUserID); id != "" {
+		allowed := &DiscordAllowedMentions{
+			Parse: []string{},
+			Users: []string{id},
+		}
+		preview := deriveEmbedPreview(embed)
+		if preview != "" {
+			body["content"] = preview + " · <@" + id + ">"
+		} else {
+			body["content"] = "<@" + id + ">"
+		}
 		body["allowed_mentions"] = allowed
 	}
 	return d.postJSON(ctx, targetChannelID, body)
+}
+
+func deriveEmbedPreview(e DiscordEmbed) string {
+	candidate := strings.TrimSpace(e.NotificationPreview)
+	if candidate == "" {
+		candidate = strings.TrimSpace(e.Title)
+	}
+	if candidate == "" {
+		for _, line := range strings.Split(e.Description, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				candidate = t
+				break
+			}
+		}
+	}
+	return cleanNotificationPreview(candidate, maxEmbedPreviewRunes)
+}
+
+func cleanNotificationPreview(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = mdLinkRegex.ReplaceAllString(s, "$1")
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		l := strings.TrimSpace(line)
+		l = strings.TrimPrefix(l, "-# ")
+		l = strings.TrimLeft(l, "#>")
+		l = strings.TrimSpace(l)
+		l = strings.TrimPrefix(l, "• ")
+		l = strings.TrimPrefix(l, "- ")
+		l = strings.TrimSpace(l)
+		if l != "" {
+			parts = append(parts, l)
+		}
+	}
+	cleaned := strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
+	if maxRunes <= 0 || cleaned == "" {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	if maxRunes <= 1 {
+		return string(runes[:maxRunes])
+	}
+	return strings.TrimRight(string(runes[:maxRunes-1]), " ") + "…"
 }
 
 func sanitizeEmbed(e DiscordEmbed) DiscordEmbed {

@@ -147,11 +147,13 @@ func (s *Server) evaluateWatchedPR(ctx context.Context, repo string, pr gitsys.O
 		if notifyCap && s.notifier != nil {
 			capMsg := fmt.Sprintf("⏸️ **Tạm dừng thông báo PR #%d** — `%s`\n> Đã đạt giới hạn **%d/%d** lượt hôm nay (%s). Tiếp tục theo dõi âm thầm tới hết ngày.\n%s",
 				pr.Number, repo, limit, limit, todayICT, pr.URL)
+			shortRepo := shortRepoName(repo)
 			capEmbed := DiscordEmbed{
-				Title:       fmt.Sprintf("⏸️ Tạm dừng thông báo PR #%d · %s", pr.Number, repo),
-				URL:         strings.TrimSpace(pr.URL),
-				Description: fmt.Sprintf("Đã đạt giới hạn **%d/%d** lượt thông báo hôm nay (%s).\nHệ thống tiếp tục theo dõi âm thầm tới hết ngày.", limit, limit, todayICT),
-				Color:       embedColorAmber,
+				Title:               fmt.Sprintf("⏸️ Tạm dừng thông báo PR #%d · %s", pr.Number, repo),
+				URL:                 strings.TrimSpace(pr.URL),
+				Description:         fmt.Sprintf("Đã đạt giới hạn **%d/%d** lượt thông báo hôm nay (%s).\nHệ thống tiếp tục theo dõi âm thầm tới hết ngày.", limit, limit, todayICT),
+				Color:               embedColorAmber,
+				NotificationPreview: fmt.Sprintf("⏸️ Tạm dừng thông báo PR #%d (%s) · đạt %d/%d hôm nay", pr.Number, shortRepo, limit, limit),
 			}
 			s.sendEmbedOrOutbox(ctx, capEmbed, capMsg, fmt.Sprintf("github:%s#%d", repo, pr.Number))
 		}
@@ -235,14 +237,28 @@ func buildPRNotificationEmbed(
 	if dailyLimit > 0 {
 		footer = &DiscordEmbedFooter{Text: fmt.Sprintf("Lượt %d/%d hôm nay", dailyCount, dailyLimit)}
 	}
-	return DiscordEmbed{
-		Title:       titleStr,
-		URL:         strings.TrimSpace(url),
-		Description: strings.TrimSpace(desc.String()),
-		Color:       embedColorIndigo,
-		Fields:      fields,
-		Footer:      footer,
+	shortRepo := shortRepoName(repo)
+	preview := fmt.Sprintf("🔀 %s #%d (%s): %s", eventKind, prNum, shortRepo, strings.TrimSpace(title))
+	if a := strings.TrimSpace(author); a != "" {
+		preview += " · " + a
 	}
+	return DiscordEmbed{
+		Title:               titleStr,
+		URL:                 strings.TrimSpace(url),
+		Description:         strings.TrimSpace(desc.String()),
+		Color:               embedColorIndigo,
+		Fields:              fields,
+		Footer:              footer,
+		NotificationPreview: preview,
+	}
+}
+
+func shortRepoName(repo string) string {
+	r := strings.TrimSpace(repo)
+	if idx := strings.LastIndex(r, "/"); idx >= 0 && idx+1 < len(r) {
+		return r[idx+1:]
+	}
+	return r
 }
 
 func (s *Server) sendEmbedOrOutbox(ctx context.Context, embed DiscordEmbed, fallbackMsg, sourceRef string) {
