@@ -198,7 +198,11 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if resp.StatusCode >= 300 {
-		return "", true, fmt.Errorf("youtube oauth refresh HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		msg := strings.TrimSpace(string(raw))
+		if strings.Contains(strings.ToLower(msg), "invalid_grant") {
+			return "", true, errors.New("refresh token Google đã hết hạn hoặc bị thu hồi (invalid_grant) — hãy chạy /google-connect trên Discord để cấp lại")
+		}
+		return "", true, fmt.Errorf("youtube oauth refresh HTTP %d: %s", resp.StatusCode, msg)
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`
@@ -268,7 +272,7 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 			return nil, err
 		}
 		if !configured || tok == "" {
-			return nil, errors.New("chưa kết nối tài khoản YouTube cá nhân (hãy dùng /yt-connect để xác thực OAuth 2.0)")
+			return nil, errors.New("chưa kết nối tài khoản Google/YouTube (hãy dùng /google-connect để xác thực OAuth 2.0)")
 		}
 		u := fmt.Sprintf("%s/playlists?part=snippet,contentDetails,status&mine=true&maxResults=%d", youtubeAPIBaseURL, limit)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -389,7 +393,7 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 		if oauthErr != "" {
 			return PlaylistFetchResult{}, fmt.Errorf("youtube oauth failed (%s) and atom feed HTTP %d", oauthErr, resp.StatusCode)
 		}
-		return PlaylistFetchResult{}, fmt.Errorf("youtube playlist feed HTTP %d (nếu là playlist riêng tư cần kết nối /yt-connect)", resp.StatusCode)
+		return PlaylistFetchResult{}, fmt.Errorf("youtube playlist feed HTTP %d (nếu là playlist riêng tư cần kết nối /google-connect)", resp.StatusCode)
 	}
 	title, items, err := ParseYouTubeAtomFeed(raw)
 	if err != nil {

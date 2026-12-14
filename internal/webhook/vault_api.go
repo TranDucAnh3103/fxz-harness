@@ -22,8 +22,6 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/vault/pin/lock", s.withInternalAuth(s.handleVaultPinLock))
 	mux.HandleFunc("POST /internal/vault/memo/connect", s.withInternalAuth(s.handleVaultMemoConnect))
 	mux.HandleFunc("POST /internal/vault/wavelink/connect", s.withInternalAuth(s.handleVaultWaveLinkConnect))
-	mux.HandleFunc("POST /internal/vault/youtube/oauth-start", s.withInternalAuth(s.handleVaultYouTubeOAuthStart))
-	mux.HandleFunc("POST /internal/vault/youtube/oauth-finish", s.withInternalAuth(s.handleVaultYouTubeOAuthFinish))
 	mux.HandleFunc("POST /internal/youtube/sync", s.withInternalAuth(s.handleInternalYouTubeSync))
 	mux.HandleFunc("POST /internal/vault/router/oauth-start", s.withInternalAuth(s.handleVaultRouterOAuthStart))
 	mux.HandleFunc("POST /internal/vault/router/oauth-finish", s.withInternalAuth(s.handleVaultRouterOAuthFinish))
@@ -292,72 +290,6 @@ func (s *Server) handleVaultWaveLinkConnect(w http.ResponseWriter, r *http.Reque
 	writeJSONOK(w, map[string]any{
 		"ok":      true,
 		"message": fmt.Sprintf("Đã xác thực và lưu mã hóa tài khoản WaveLink `%s` trên server.", in.Username),
-	})
-}
-
-func (s *Server) handleVaultYouTubeOAuthStart(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ClientID     string `json:"client_id"`
-		ClientSecret string `json:"client_secret"`
-		AuthCode     string `json:"auth_code"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid json")
-		return
-	}
-	if strings.TrimSpace(in.ClientID) != "" && strings.TrimSpace(in.ClientSecret) != "" {
-		if err := s.vault.SetYouTubeClient(in.ClientID, in.ClientSecret); err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	ytCfg, err := s.vault.GetYouTubeOAuth()
-	if err != nil || ytCfg.ClientID == "" {
-		writeJSONError(w, http.StatusBadRequest, "Chưa có Google OAuth Client ID/Secret.")
-		return
-	}
-	if strings.TrimSpace(in.AuthCode) != "" {
-		yt := mcpeco.NewYouTubeClient(s.vault)
-		label, err := yt.ExchangeAuthCode(r.Context(), in.AuthCode)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSONOK(w, map[string]any{
-			"ok":      true,
-			"stage":   "connected",
-			"account": label,
-			"message": fmt.Sprintf("Đã kết nối YouTube cá nhân (%s) thành công qua Google OAuth 2.0.", label),
-		})
-		return
-	}
-	authURL := mcpeco.BuildOAuthConsentURL(ytCfg.ClientID)
-	writeJSONOK(w, map[string]any{
-		"ok":       true,
-		"stage":    "need_consent",
-		"auth_url": authURL,
-		"message":  fmt.Sprintf("Bước tiếp theo: Mở link bên dưới, đăng nhập Google & cấp quyền YouTube read-only. Trình duyệt sẽ chuyển về http://localhost/?code=... (có thể báo không mở được trang là bình thường), hãy copy toàn bộ URL thanh địa chỉ đó rồi gọi lại /yt-connect và dán vào ô Mã xác thực:\n%s", authURL),
-	})
-}
-
-func (s *Server) handleVaultYouTubeOAuthFinish(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		AuthCode string `json:"auth_code"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&in); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid json")
-		return
-	}
-	yt := mcpeco.NewYouTubeClient(s.vault)
-	label, err := yt.ExchangeAuthCode(r.Context(), in.AuthCode)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeJSONOK(w, map[string]any{
-		"ok":      true,
-		"account": label,
-		"message": fmt.Sprintf("Đã kết nối YouTube cá nhân (%s) thành công.", label),
 	})
 }
 

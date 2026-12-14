@@ -83,13 +83,14 @@ type YouTubeOAuth struct {
 	ConnectedAt  string `json:"connected_at"`
 }
 
-// GoogleWorkspaceOAuth stores encrypted Google OAuth 2.0 credentials for Gmail + Google Calendar.
+// GoogleWorkspaceOAuth stores encrypted Google OAuth 2.0 credentials for Gmail, Calendar & YouTube.
 type GoogleWorkspaceOAuth struct {
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	RefreshToken string `json:"refresh_token"`
-	Email        string `json:"email"`
-	ConnectedAt  string `json:"connected_at"`
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret"`
+	RefreshToken string   `json:"refresh_token"`
+	Email        string   `json:"email"`
+	Scopes       []string `json:"scopes,omitempty"`
+	ConnectedAt  string   `json:"connected_at"`
 }
 
 type vaultPayload struct {
@@ -702,13 +703,32 @@ func (v *Vault) SetYouTubeRefreshToken(refreshToken, accountLabel string) error 
 	return v.saveLocked(p, key)
 }
 
-// GetYouTubeOAuth retrieves saved YouTube OAuth settings.
+// GetYouTubeOAuth retrieves YouTube OAuth settings, preferring the unified GoogleWorkspace OAuth token when present.
 func (v *Vault) GetYouTubeOAuth() (*YouTubeOAuth, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	p, _, err := v.loadLocked()
 	if err != nil {
 		return nil, err
+	}
+	if p.GoogleWorkspace != nil && strings.TrimSpace(p.GoogleWorkspace.RefreshToken) != "" {
+		cid := p.GoogleWorkspace.ClientID
+		csec := p.GoogleWorkspace.ClientSecret
+		if (cid == "" || csec == "") && p.YouTube != nil {
+			if cid == "" {
+				cid = p.YouTube.ClientID
+			}
+			if csec == "" {
+				csec = p.YouTube.ClientSecret
+			}
+		}
+		return &YouTubeOAuth{
+			ClientID:     cid,
+			ClientSecret: csec,
+			RefreshToken: p.GoogleWorkspace.RefreshToken,
+			AccountLabel: p.GoogleWorkspace.Email,
+			ConnectedAt:  p.GoogleWorkspace.ConnectedAt,
+		}, nil
 	}
 	if p.YouTube == nil {
 		return nil, ErrVaultNotFound
@@ -717,7 +737,42 @@ func (v *Vault) GetYouTubeOAuth() (*YouTubeOAuth, error) {
 	return &cp, nil
 }
 
-// SetGoogleWorkspaceClient saves Google OAuth client credentials for Gmail & Calendar.
+// ListActiveGoogleRefreshTokens returns all distinct non-empty refresh tokens stored in GoogleWorkspace or legacy YouTube slots.
+func (v *Vault) ListActiveGoogleRefreshTokens() ([]string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	p, _, err := v.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, 2)
+	var out []string
+	for _, tok := range []string{
+		func() string {
+			if p.GoogleWorkspace != nil {
+				return strings.TrimSpace(p.GoogleWorkspace.RefreshToken)
+			}
+			return ""
+		}(),
+		func() string {
+			if p.YouTube != nil {
+				return strings.TrimSpace(p.YouTube.RefreshToken)
+			}
+			return ""
+		}(),
+	} {
+		if tok == "" {
+			continue
+		}
+		if _, ok := seen[tok]; !ok {
+			seen[tok] = struct{}{}
+			out = append(out, tok)
+		}
+	}
+	return out, nil
+}
+
+// SetGoogleWorkspaceClient saves Google OAuth client credentials for Gmail, Calendar & YouTube.
 func (v *Vault) SetGoogleWorkspaceClient(clientID, clientSecret string) error {
 	clientID = strings.TrimSpace(clientID)
 	clientSecret = strings.TrimSpace(clientSecret)
@@ -743,6 +798,12 @@ func (v *Vault) SetGoogleWorkspaceClient(clientID, clientSecret string) error {
 
 // SetGoogleWorkspaceRefreshToken persists the Google Workspace refresh token and email.
 func (v *Vault) SetGoogleWorkspaceRefreshToken(refreshToken, email string) error {
+	return v.SetGoogleWorkspaceRefreshTokenWithScopes(refreshToken, email, nil)
+}
+
+// SetGoogleWorkspaceRefreshTokenWithScopes persists the unified Google OAuth refresh token, email, and granted scopes,
+// migrating legacy YouTube client credentials if needed and clearing the legacy YouTube slot.
+func (v *Vault) SetGoogleWorkspaceRefreshTokenWithScopes(refreshToken, email string, scopes []string) error {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
 		return errors.New("refresh_token không được để trống")
@@ -759,9 +820,27 @@ func (v *Vault) SetGoogleWorkspaceRefreshToken(refreshToken, email string) error
 	if p.GoogleWorkspace == nil {
 		p.GoogleWorkspace = &GoogleWorkspaceOAuth{}
 	}
+	if (p.GoogleWorkspace.ClientID == "" || p.GoogleWorkspace.ClientSecret == "") && p.YouTube != nil {
+		if p.GoogleWorkspace.ClientID == "" {
+			p.GoogleWorkspace.ClientID = p.YouTube.ClientID
+		}
+		if p.GoogleWorkspace.ClientSecret == "" {
+			p.GoogleWorkspace.ClientSecret = p.YouTube.ClientSecret
+		}
+	}
 	p.GoogleWorkspace.RefreshToken = refreshToken
 	p.GoogleWorkspace.Email = strings.TrimSpace(email)
 	p.GoogleWorkspace.ConnectedAt = v.nowFunc().UTC().Format(time.RFC3339)
+	if len(scopes) > 0 {
+		cleanScopes := make([]string, 0, len(scopes))
+		for _, sc := range scopes {
+			if s := strings.TrimSpace(sc); s != "" {
+				cleanScopes = append(cleanScopes, s)
+			}
+		}
+		p.GoogleWorkspace.Scopes = cleanScopes
+	}
+	p.YouTube = nil
 	return v.saveLocked(p, key)
 }
 

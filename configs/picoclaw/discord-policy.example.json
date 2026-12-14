@@ -26,7 +26,7 @@
       "np-set-pin", "np-unlock", "np-lock", "np-status", "np-metrics", "np-audit", "np-logs", "vps-start", "vps-restart", "vps-boot-history", "quota", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_WAVELINK_CHANNEL_ID": [
-      "yt-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync", "wl-connect", "wl-import", "wl-list", "wl-stats", "clear-chat", "fxz"
+      "google-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync", "wl-connect", "wl-import", "wl-list", "wl-stats", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_MEMOSTACK_CHANNEL_ID": [
       "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add", "clear-chat", "fxz"
@@ -47,7 +47,7 @@
       "save-note", "notes", "memory", "forget", "reflect",
       "np-set-pin", "np-unlock", "np-lock", "np-status", "np-metrics", "np-audit", "np-logs",
       "vps-start", "vps-restart", "vps-boot-history", "quota",
-      "yt-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
+      "google-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
       "wl-connect", "wl-import", "wl-list", "wl-stats",
       "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add",
       "clear-chat", "fxz"
