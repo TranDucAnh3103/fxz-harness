@@ -174,6 +174,32 @@ func TestVaultAccountsPersistence(t *testing.T) {
 		t.Fatalf("expected 2 distinct active refresh tokens, got %v err=%v", both, err)
 	}
 
+	// TokenClientID tracks the client ID that minted the stored RefreshToken even after switching OAuth clients.
+	entries, err := v.ListActiveGoogleRefreshTokenEntries()
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 2 token entries, got %+v err=%v", entries, err)
+	}
+	if entries[0].Token != "gw-rtok-1" || entries[0].ClientID != "cid" {
+		t.Fatalf("expected gw-rtok-1 owned by cid, got %+v", entries[0])
+	}
+	if err := v.SetGoogleWorkspaceClient("new-web-cid", "new-web-sec"); err != nil {
+		t.Fatalf("SetGoogleWorkspaceClient switch: %v", err)
+	}
+	entriesAfterSwitch, err := v.ListActiveGoogleRefreshTokenEntries()
+	if err != nil || len(entriesAfterSwitch) != 2 {
+		t.Fatalf("expected 2 entries after switch, got %+v err=%v", entriesAfterSwitch, err)
+	}
+	if entriesAfterSwitch[0].Token != "gw-rtok-1" || entriesAfterSwitch[0].ClientID != "cid" {
+		t.Fatalf("expected old gw-rtok-1 to retain TokenClientID=cid after client switch, got %+v", entriesAfterSwitch[0])
+	}
+	if err := v.SetGoogleWorkspaceRefreshTokenWithScopes("gw-rtok-web-2", "stephen@gmail.com", []string{"scope1"}); err != nil {
+		t.Fatalf("SetGoogleWorkspaceRefreshTokenWithScopes new web: %v", err)
+	}
+	entriesAfterNewTok, err := v.ListActiveGoogleRefreshTokenEntries()
+	if err != nil || len(entriesAfterNewTok) != 1 || entriesAfterNewTok[0].Token != "gw-rtok-web-2" || entriesAfterNewTok[0].ClientID != "new-web-cid" {
+		t.Fatalf("expected single new-web-cid entry, got %+v err=%v", entriesAfterNewTok, err)
+	}
+
 	// Ensure secrets are not plaintext on disk
 	raw, err := os.ReadFile(filepath.Join(dir, "vault.enc"))
 	if err != nil {
