@@ -38,6 +38,7 @@ type pendingGoogleOAuth struct {
 	RedirectURI     string
 	AuthURL         string
 	ForceConsentURL string
+	GuildID         string
 	ChannelID       string
 	ExistingEmail   string
 	AlreadyHealthy  bool
@@ -56,6 +57,41 @@ type googleExchangeResult struct {
 	ReusedExisting  bool
 }
 
+const defaultGoogleClientJSONPath = "/opt/harness-agent/secrets/google-oauth-client.json"
+
+type googleClientJSONEntry struct {
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret"`
+	RedirectURIs []string `json:"redirect_uris"`
+}
+
+type googleClientJSONFile struct {
+	Web       *googleClientJSONEntry `json:"web"`
+	Installed *googleClientJSONEntry `json:"installed"`
+}
+
+func loadDefaultGoogleClientJSON() (clientID, clientSecret, clientType string, redirectURIs []string, ok bool) {
+	path := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_CLIENT_JSON"))
+	if path == "" {
+		path = defaultGoogleClientJSONPath
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", "", nil, false
+	}
+	var cfg googleClientJSONFile
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return "", "", "", nil, false
+	}
+	if cfg.Web != nil && strings.TrimSpace(cfg.Web.ClientID) != "" && strings.TrimSpace(cfg.Web.ClientSecret) != "" {
+		return strings.TrimSpace(cfg.Web.ClientID), strings.TrimSpace(cfg.Web.ClientSecret), "web", cfg.Web.RedirectURIs, true
+	}
+	if cfg.Installed != nil && strings.TrimSpace(cfg.Installed.ClientID) != "" && strings.TrimSpace(cfg.Installed.ClientSecret) != "" {
+		return strings.TrimSpace(cfg.Installed.ClientID), strings.TrimSpace(cfg.Installed.ClientSecret), "installed", cfg.Installed.RedirectURIs, true
+	}
+	return "", "", "", nil, false
+}
+
 func resolveGooglePortalBase(lp *LinkPortal) string {
 	if pub := strings.TrimRight(strings.TrimSpace(os.Getenv("GOOGLE_PORTAL_PUBLIC_URL")), "/"); pub != "" {
 		return pub
@@ -69,6 +105,37 @@ func resolveGooglePortalBase(lp *LinkPortal) string {
 func resolveGoogleRedirectURI() string {
 	if r := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_REDIRECT_URI")); r != "" {
 		return r
+	}
+	return "http://localhost"
+}
+
+func resolveGoogleRedirectURIForClient(clientID string) string {
+	envRedir := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_REDIRECT_URI"))
+	defID, _, defType, defURIs, hasDef := loadDefaultGoogleClientJSON()
+	if hasDef && strings.TrimSpace(clientID) == defID {
+		if defType == "installed" {
+			if envRedir != "" {
+				for _, u := range defURIs {
+					if strings.TrimSpace(u) == envRedir {
+						return envRedir
+					}
+				}
+			}
+			return "http://localhost"
+		}
+		if defType == "web" {
+			if envRedir != "" {
+				return envRedir
+			}
+			for _, u := range defURIs {
+				if t := strings.TrimSpace(u); strings.HasPrefix(strings.ToLower(t), "https://") {
+					return t
+				}
+			}
+		}
+	}
+	if envRedir != "" {
+		return envRedir
 	}
 	return "http://localhost"
 }
@@ -227,24 +294,25 @@ func revokeGoogleToken(ctx context.Context, hc *http.Client, token string) error
 	return nil
 }
 
-func (lp *LinkPortal) createGoogleOAuthSession(clientID, channelID, existingEmail string, alreadyHealthy, needsConsent bool) (*pendingGoogleOAuth, string, error) {
+func (lp *LinkPortal) createGoogleOAuthSession(clientID, guildID, channelID, existingEmail string, alreadyHealthy, needsConsent bool) (entry *pendingGoogleOAuth, portalURL, loginURL, forceLoginURL string, err error) {
 	b1 := make([]byte, 16)
 	b2 := make([]byte, 16)
 	if _, err := rand.Read(b1); err != nil {
-		return nil, "", err
+		return nil, "", "", "", err
 	}
 	if _, err := rand.Read(b2); err != nil {
-		return nil, "", err
+		return nil, "", "", "", err
 	}
 	sid := hex.EncodeToString(b1)
 	state := hex.EncodeToString(b2)
-	redir := resolveGoogleRedirectURI()
-	entry := &pendingGoogleOAuth{
+	redir := resolveGoogleRedirectURIForClient(clientID)
+	sess := &pendingGoogleOAuth{
 		SessionID:       sid,
 		State:           state,
 		RedirectURI:     redir,
 		AuthURL:         buildGoogleWorkspaceConsentURL(clientID, redir, state, needsConsent),
 		ForceConsentURL: buildGoogleWorkspaceConsentURL(clientID, redir, state, true),
+		GuildID:         strings.TrimSpace(guildID),
 		ChannelID:       strings.TrimSpace(channelID),
 		ExistingEmail:   strings.TrimSpace(existingEmail),
 		AlreadyHealthy:  alreadyHealthy,
@@ -262,12 +330,15 @@ func (lp *LinkPortal) createGoogleOAuthSession(clientID, channelID, existingEmai
 	if lp.googleOAuths == nil {
 		lp.googleOAuths = make(map[string]*pendingGoogleOAuth)
 	}
-	lp.googleOAuths[sid] = entry
+	lp.googleOAuths[sid] = sess
 	lp.mu.Unlock()
 
-	portalURL := fmt.Sprintf("%s/oauth/google?sid=%s", resolveGooglePortalBase(lp), sid)
-	cp := *entry
-	return &cp, portalURL, nil
+	base := resolveGooglePortalBase(lp)
+	portalURL = fmt.Sprintf("%s/oauth/google?sid=%s", base, sid)
+	loginURL = fmt.Sprintf("%s/oauth/google/go?sid=%s", base, sid)
+	forceLoginURL = loginURL + "&force=1"
+	cp := *sess
+	return &cp, portalURL, loginURL, forceLoginURL, nil
 }
 
 func (lp *LinkPortal) lookupGoogleOAuthBySID(sid string) (*pendingGoogleOAuth, bool) {
@@ -321,9 +392,27 @@ func (lp *LinkPortal) markGoogleOAuthDone(sid string, res googleExchangeResult, 
 
 func (lp *LinkPortal) registerGoogleOAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /oauth/google", lp.handleGetGoogleOAuthPortal)
+	mux.HandleFunc("GET /oauth/google/go", lp.handleGetGoogleOAuthGo)
 	mux.HandleFunc("GET /oauth/google/callback", lp.handleGetGoogleOAuthCallback)
 	mux.HandleFunc("POST /oauth/google/manual", lp.handlePostGoogleOAuthManual)
 	mux.HandleFunc("GET /oauth/google/status", lp.handleGetGoogleOAuthStatus)
+}
+
+func (lp *LinkPortal) handleGetGoogleOAuthGo(w http.ResponseWriter, r *http.Request) {
+	sid := strings.TrimSpace(r.URL.Query().Get("sid"))
+	entry, ok := lp.lookupGoogleOAuthBySID(sid)
+	if !ok {
+		renderGooglePortalHTML(w, http.StatusBadRequest, "Phiên Google OAuth đã hết hạn", `
+<div class="badge warn">Phiên không hợp lệ hoặc quá 15 phút</div>
+<p class="lead">Phiên đăng nhập Google này đã hết hạn hoặc không tồn tại.</p>
+<p>Vui lòng quay lại Discord và chạy lại <code>/google-connect</code> để lấy nút đăng nhập mới.</p>`)
+		return
+	}
+	targetURL := entry.AuthURL
+	if strings.TrimSpace(r.URL.Query().Get("force")) == "1" && strings.TrimSpace(entry.ForceConsentURL) != "" {
+		targetURL = entry.ForceConsentURL
+	}
+	http.Redirect(w, r, targetURL, http.StatusFound)
 }
 
 func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Request) {
@@ -331,27 +420,66 @@ func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Requ
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
 		AuthCode     string `json:"auth_code"`
+		GuildID      string `json:"guild_id"`
 		ChannelID    string `json:"channel_id"`
+		SessionID    string `json:"session_id"`
+		UseDefault   bool   `json:"use_default"`
 		Force        bool   `json:"force"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&in); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
 		return
 	}
+
+	defID, defSecret, defType, _, hasDefaultJSON := loadDefaultGoogleClientJSON()
+
 	if strings.TrimSpace(in.ClientID) != "" && strings.TrimSpace(in.ClientSecret) != "" {
 		if err := s.vault.SetGoogleWorkspaceClient(in.ClientID, in.ClientSecret); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+	} else if in.UseDefault {
+		if !hasDefaultJSON {
+			writeJSONError(w, http.StatusBadRequest, "chưa có file cấu hình OAuth mặc định trên server")
+			return
+		}
+		if err := s.vault.SetGoogleWorkspaceClient(defID, defSecret); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
+
 	gwCfg, err := s.vault.GetGoogleWorkspaceOAuth()
 	if err != nil || gwCfg.ClientID == "" || gwCfg.ClientSecret == "" {
-		writeJSONError(w, http.StatusBadRequest, "chưa có Google OAuth Client ID & Client Secret; vui lòng nhập lần đầu trong /google-connect")
+		if hasDefaultJSON {
+			if setErr := s.vault.SetGoogleWorkspaceClient(defID, defSecret); setErr == nil {
+				gwCfg, err = s.vault.GetGoogleWorkspaceOAuth()
+			}
+		}
+	}
+	if err != nil || gwCfg == nil || gwCfg.ClientID == "" || gwCfg.ClientSecret == "" {
+		writeJSONError(w, http.StatusBadRequest, "chưa có Google OAuth Client ID & Client Secret; vui lòng bấm nút Tự nhập Client ID & Secret")
 		return
 	}
 
+	clientSource := "custom"
+	clientType := "custom"
+	if hasDefaultJSON && strings.TrimSpace(gwCfg.ClientID) == defID {
+		clientSource = "default_json"
+		clientType = defType
+	}
+
 	if strings.TrimSpace(in.AuthCode) != "" {
-		redir := resolveGoogleRedirectURI()
+		var sessEntry *pendingGoogleOAuth
+		redir := resolveGoogleRedirectURIForClient(gwCfg.ClientID)
+		if sid := strings.TrimSpace(in.SessionID); sid != "" && s.linkPortal != nil {
+			if e, ok := s.linkPortal.lookupGoogleOAuthBySID(sid); ok {
+				sessEntry = e
+				if strings.TrimSpace(e.RedirectURI) != "" {
+					redir = e.RedirectURI
+				}
+			}
+		}
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.AuthCode)), "http://localhost") {
 			redir = "http://localhost"
 		}
@@ -361,6 +489,9 @@ func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		msg := formatGoogleConnectedMessage(res)
+		if sessEntry != nil && s.linkPortal != nil {
+			s.linkPortal.markGoogleOAuthDone(sessEntry.SessionID, res, msg)
+		}
 		writeJSONOK(w, map[string]any{
 			"ok":              true,
 			"stage":           "connected",
@@ -377,18 +508,21 @@ func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Requ
 	alreadyHealthy := valid && hasAllScopes
 	needsConsent := !alreadyHealthy || in.Force
 
-	var portalURL, authURL, redirectURI string
+	var sessionID, portalURL, loginURL, forceLoginURL, authURL, redirectURI string
 	if s.linkPortal != nil {
-		entry, pURL, sessErr := s.linkPortal.createGoogleOAuthSession(gwCfg.ClientID, in.ChannelID, gwCfg.Email, alreadyHealthy, needsConsent)
+		entry, pURL, lURL, fURL, sessErr := s.linkPortal.createGoogleOAuthSession(gwCfg.ClientID, in.GuildID, in.ChannelID, gwCfg.Email, alreadyHealthy, needsConsent)
 		if sessErr != nil {
 			writeJSONError(w, http.StatusInternalServerError, "không thể tạo phiên đăng nhập Google: "+sessErr.Error())
 			return
 		}
+		sessionID = entry.SessionID
 		portalURL = pURL
+		loginURL = lURL
+		forceLoginURL = fURL
 		authURL = entry.AuthURL
 		redirectURI = entry.RedirectURI
 	} else {
-		redirectURI = resolveGoogleRedirectURI()
+		redirectURI = resolveGoogleRedirectURIForClient(gwCfg.ClientID)
 		authURL = buildGoogleWorkspaceConsentURL(gwCfg.ClientID, redirectURI, "", needsConsent)
 	}
 
@@ -401,33 +535,40 @@ func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Requ
 			acct = "Google Account"
 		}
 		msg = fmt.Sprintf(
-			"✅ **Google OAuth (`%s`) đang hoạt động tốt với đủ 4 quyền** (Gmail, Calendar, YouTube, Email) — không cần cấp thêm Refresh Token mới (tránh tốn slot trong giới hạn 100 token).\nNếu bạn muốn đổi tài khoản hoặc chủ động làm mới token, mở cổng đăng nhập Web UI (hiệu lực 15 phút):\n%s",
-			acct, portalURL,
+			"✅ **Google OAuth (`%s`) đang hoạt động tốt với đủ 4 quyền** (Gmail, Calendar, YouTube, Email) — không cần cấp thêm Refresh Token mới (tránh tốn slot trong giới hạn 100 token).\nNếu muốn đổi tài khoản hoặc cấp lại, bấm nút bên dưới (hiệu lực 15 phút).",
+			acct,
 		)
 	} else {
-		modeHint := "Sau khi cấp quyền, Google sẽ tự động quay về cổng Web UI để hoàn tất."
+		modeHint := "Sau khi cấp quyền, Google tự động quay về cổng Web UI để hoàn tất."
 		if !isDomainRedirectURI(redirectURI) {
-			modeHint = fmt.Sprintf("Sau khi cấp quyền, trình duyệt sẽ chuyển sang `%s/?code=...`; hãy dán URL đó trực tiếp vào ô trên trang Web UI (hoặc chạy lại `/google-connect`).", redirectURI)
+			modeHint = fmt.Sprintf("Sau khi cấp quyền, trình duyệt chuyển sang `%s/?code=...`; hãy bấm ngay nút **Dán link fallback / mã code** ở bên dưới để hoàn tất trong 1 chạm.", redirectURI)
 		}
 		reasonNote := ""
 		if valid && !hasAllScopes && checkReason != "" {
 			reasonNote = "\n> Lý do cần nâng cấp quyền: " + checkReason
 		}
 		msg = fmt.Sprintf(
-			"🔐 **Cổng Đăng nhập Google OAuth 2.0** (Gmail · Calendar · YouTube)%s\nMở link Web UI bên dưới để đăng nhập Google (hệ thống sẽ tự động thu hồi token cũ ngay khi lưu token mới thành công):\n%s\n-# %s",
-			reasonNote, portalURL, modeHint,
+			"🔐 **Cổng Đăng nhập Google OAuth 2.0** (Gmail · Calendar · YouTube)%s\n-# %s",
+			reasonNote, modeHint,
 		)
 	}
 
 	writeJSONOK(w, map[string]any{
-		"ok":              true,
-		"stage":           stage,
-		"already_healthy": alreadyHealthy,
-		"needs_consent":   needsConsent,
-		"portal_url":      portalURL,
-		"auth_url":        authURL,
-		"redirect_uri":    redirectURI,
-		"message":         msg,
+		"ok":               true,
+		"stage":            stage,
+		"session_id":       sessionID,
+		"already_healthy":  alreadyHealthy,
+		"needs_consent":    needsConsent,
+		"client_source":    clientSource,
+		"client_type":      clientType,
+		"has_default_json": hasDefaultJSON,
+		"existing_email":   strings.TrimSpace(gwCfg.Email),
+		"portal_url":       portalURL,
+		"login_url":        loginURL,
+		"force_login_url":  forceLoginURL,
+		"auth_url":         authURL,
+		"redirect_uri":     redirectURI,
+		"message":          msg,
 	})
 }
 
@@ -444,7 +585,7 @@ func (s *Server) handleVaultGoogleOAuthFinish(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusBadRequest, "chưa cấu hình Google OAuth Client ID/Secret")
 		return
 	}
-	redir := resolveGoogleRedirectURI()
+	redir := resolveGoogleRedirectURIForClient(gwCfg.ClientID)
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(in.AuthCode)), "http://localhost") {
 		redir = "http://localhost"
 	}
@@ -472,9 +613,9 @@ func (s *Server) exchangeGoogleWorkspaceCode(ctx context.Context, clientID, clie
 		redirectURI = "http://localhost"
 	}
 
-	// Snapshot active refresh tokens before exchanging so we can revoke them ONLY after
-	// Google returns a valid new refresh_token.
-	oldTokens, _ := s.vault.ListActiveGoogleRefreshTokens()
+	// Snapshot active refresh tokens and their owning client_id before exchanging.
+	oldEntries, _ := s.vault.ListActiveGoogleRefreshTokenEntries()
+	trimmedClientID := strings.TrimSpace(clientID)
 
 	form := url.Values{}
 	form.Set("code", code)
@@ -535,28 +676,37 @@ func (s *Server) exchangeGoogleWorkspaceCode(ctx context.Context, clientID, clie
 		grantedScopes = fields
 	}
 
-	// If Google reused an existing consent without returning a new refresh_token and Vault already holds one,
-	// keep the existing refresh_token intact without revoking it.
+	// If Google reused an existing consent without returning a new refresh_token and Vault already holds one
+	// for the same client_id (or legacy unknown client), keep the existing refresh_token intact without revoking it.
 	if strings.TrimSpace(tokResp.RefreshToken) == "" {
-		if len(oldTokens) > 0 {
-			if err := s.vault.SetGoogleWorkspaceRefreshTokenWithScopes(oldTokens[0], email, grantedScopes); err != nil {
-				return googleExchangeResult{}, err
+		for _, oldEntry := range oldEntries {
+			if oldEntry.Token != "" && (oldEntry.ClientID == "" || oldEntry.ClientID == trimmedClientID) {
+				if err := s.vault.SetGoogleWorkspaceRefreshTokenWithScopes(oldEntry.Token, email, grantedScopes); err != nil {
+					return googleExchangeResult{}, err
+				}
+				return googleExchangeResult{
+					Email:          email,
+					ReusedExisting: true,
+				}, nil
 			}
-			return googleExchangeResult{
-				Email:          email,
-				ReusedExisting: true,
-			}, nil
 		}
 		return googleExchangeResult{}, fmt.Errorf("google không trả về refresh_token (hãy bấm 'Cấp lại token có prompt=consent' trên cổng đăng nhập)")
 	}
 
-	// Proactive anti-100-token protection: revoke old refresh token(s) right before persisting the new token.
+	// Safe anti-100-token protection:
+	// Google OAuth /revoke invalidates the ENTIRE grant for a (client_id, user_account) pair, which would
+	// immediately revoke the brand-new refresh_token if called on the same client_id after /token exchange.
+	// Therefore only revoke old tokens minted by a DIFFERENT client_id (e.g., migrating Desktop -> Web client
+	// or legacy separate YouTube client).
 	revokedCount := 0
-	for _, oldTok := range oldTokens {
-		if oldTok == "" || oldTok == tokResp.RefreshToken {
+	for _, oldEntry := range oldEntries {
+		if oldEntry.Token == "" || oldEntry.Token == tokResp.RefreshToken {
 			continue
 		}
-		if revErr := revokeGoogleToken(ctx, hc, oldTok); revErr != nil {
+		if oldEntry.ClientID == "" || oldEntry.ClientID == trimmedClientID {
+			continue
+		}
+		if revErr := revokeGoogleToken(ctx, hc, oldEntry.Token); revErr != nil {
 			if s.logger != nil {
 				s.logger.Warn("revoke old google refresh token failed (continuing with new token)", "error", revErr.Error())
 			}
@@ -642,11 +792,15 @@ func (lp *LinkPortal) handleGetGoogleOAuthPortal(w http.ResponseWriter, r *http.
 	}
 
 	if entry.Completed {
-		revokeInfo := "Đã lưu Refresh Token duy nhất vào Vault mã hóa AES-256-GCM."
+		revokeInfo := "Đã lưu và tái sử dụng 1 Refresh Token duy nhất (dùng grant_type=refresh_token, không tốn slot mới)."
 		if entry.ReusedExisting {
 			revokeInfo = "Đã giữ nguyên Refresh Token hiện tại (không tiêu tốn slot mới trong giới hạn 100 token)."
 		} else if entry.RevokedOldCount > 0 {
-			revokeInfo = fmt.Sprintf("Đã tự động thu hồi %d Refresh Token cũ trên Google trước khi lưu token mới.", entry.RevokedOldCount)
+			revokeInfo = fmt.Sprintf("Đã thu hồi %d Refresh Token của OAuth Client cũ trước khi lưu token mới.", entry.RevokedOldCount)
+		}
+		discordURL := "https://discord.com/app"
+		if entry.GuildID != "" && entry.ChannelID != "" {
+			discordURL = fmt.Sprintf("https://discord.com/channels/%s/%s", url.PathEscape(entry.GuildID), url.PathEscape(entry.ChannelID))
 		}
 		renderGooglePortalHTML(w, http.StatusOK, "Kết nối Google thành công!", fmt.Sprintf(`
 <div class="badge ok">Đã kết nối · Sẵn sàng</div>
@@ -656,8 +810,11 @@ func (lp *LinkPortal) handleGetGoogleOAuthPortal(w http.ResponseWriter, r *http.
 </div>
 <div class="box">
   <div><strong>Chống tràn 100 token:</strong> %s</div>
-  <div style="margin-top:6px">Bạn có thể đóng tab này và quay lại Discord dùng ngay <code>/yt-my-playlists</code>, <code>/yt-sync</code>, Gmail hoặc Calendar.</div>
-</div>`, html.EscapeString(entry.Email), html.EscapeString(revokeInfo)))
+  <div style="margin-top:6px">Bạn có thể quay lại Discord dùng ngay <code>/yt-my-playlists</code>, <code>/yt-sync</code>, Gmail hoặc Calendar.</div>
+</div>
+<div class="actions">
+  <a class="btn primary" href="%s">Quay lại kênh Discord</a>
+</div>`, html.EscapeString(entry.Email), html.EscapeString(revokeInfo), html.EscapeString(discordURL)))
 		return
 	}
 
@@ -667,7 +824,7 @@ func (lp *LinkPortal) handleGetGoogleOAuthPortal(w http.ResponseWriter, r *http.
 		statusBadge = `<div class="badge ok">Token hiện tại đang hoạt động đủ 4 quyền</div>`
 		statusText = fmt.Sprintf("Tài khoản <strong>%s</strong> hiện đang hoạt động bình thường. Nếu không cần đổi tài khoản, bạn có thể đóng trang này để tiết kiệm slot Refresh Token.", html.EscapeString(entry.ExistingEmail))
 	} else if entry.ExistingEmail != "" {
-		statusText = fmt.Sprintf("Tài khoản hiện tại: <strong>%s</strong>. Cần đăng nhập lại để cập nhật đủ quyền (bao gồm YouTube Read-Only) và tự thu hồi token cũ.", html.EscapeString(entry.ExistingEmail))
+		statusText = fmt.Sprintf("Tài khoản hiện tại: <strong>%s</strong>. Cần đăng nhập lại để cập nhật đủ quyền (bao gồm YouTube Read-Only).", html.EscapeString(entry.ExistingEmail))
 	}
 
 	modeDesc := fmt.Sprintf("Chế độ tự động: Sau khi bấm cho phép trên Google, trình duyệt sẽ tự quay về <code>%s</code> để hoàn tất không cần copy URL.", html.EscapeString(entry.RedirectURI))
@@ -678,6 +835,27 @@ func (lp *LinkPortal) handleGetGoogleOAuthPortal(w http.ResponseWriter, r *http.
 	secondaryBtn := ""
 	if entry.AlreadyHealthy {
 		secondaryBtn = fmt.Sprintf(`<a class="btn secondary" href="%s">Cấp lại Token mới / Đổi tài khoản (prompt=consent)</a>`, html.EscapeString(entry.ForceConsentURL))
+	}
+
+	manualBlock := fmt.Sprintf(`
+<div class="box">
+  <div><strong>Bước 2 (Dự phòng):</strong> Dán URL callback nếu không tự chuyển trang</div>
+  <form method="POST" action="/oauth/google/manual" style="margin-top:10px">
+    <input type="hidden" name="sid" value="%s" />
+    <input type="text" name="callback_url" required placeholder="Dán URL chứa ?code=... hoặc mã code" />
+    <button class="btn primary" type="submit">Hoàn tất kết nối</button>
+  </form>
+</div>`, html.EscapeString(entry.SessionID))
+	if isDomainRedirectURI(entry.RedirectURI) {
+		manualBlock = fmt.Sprintf(`
+<details class="box">
+  <summary style="cursor:pointer;font-weight:600">Dự phòng: Dán URL callback thủ công nếu cần</summary>
+  <form method="POST" action="/oauth/google/manual" style="margin-top:10px">
+    <input type="hidden" name="sid" value="%s" />
+    <input type="text" name="callback_url" required placeholder="Dán URL chứa ?code=... hoặc mã code" />
+    <button class="btn secondary" type="submit">Hoàn tất kết nối</button>
+  </form>
+</details>`, html.EscapeString(entry.SessionID))
 	}
 
 	body := fmt.Sprintf(`
@@ -694,22 +872,15 @@ func (lp *LinkPortal) handleGetGoogleOAuthPortal(w http.ResponseWriter, r *http.
   </div>
   <p class="muted" style="margin:10px 0 0">%s</p>
 </div>
-<div class="box">
-  <div><strong>Bước 2 (Dự phòng):</strong> Dán URL callback nếu không tự chuyển trang</div>
-  <form method="POST" action="/oauth/google/manual" style="margin-top:10px">
-    <input type="hidden" name="sid" value="%s" />
-    <input type="text" name="callback_url" required placeholder="Dán URL chứa ?code=... hoặc mã code" />
-    <button class="btn primary" type="submit">Hoàn tất &amp; Thu hồi token cũ</button>
-  </form>
-</div>
-<p class="muted">Bảo vệ 100 Refresh Token: chỉ gọi <code>oauth2.googleapis.com/revoke</code> cho token cũ sau khi đổi code lấy token mới thành công · Phiên hết hạn lúc %s.</p>
+%s
+<p class="muted">Bảo vệ 100 Refresh Token: tái sử dụng token qua <code>refresh_token</code> (0 slot mới) và chỉ thu hồi token khi chuyển sang OAuth Client khác · Phiên hết hạn lúc %s.</p>
 <script>setInterval(async()=>{try{const r=await fetch('/oauth/google/status?sid=%s');const d=await r.json();if(d.completed){location.reload();}}catch(e){}},3000);</script>`,
 		statusBadge,
 		statusText,
 		html.EscapeString(entry.AuthURL),
 		secondaryBtn,
 		modeDesc,
-		html.EscapeString(entry.SessionID),
+		manualBlock,
 		html.EscapeString(entry.ExpiresAt.Local().Format("15:04:05 ICT")),
 		html.EscapeString(entry.SessionID),
 	)

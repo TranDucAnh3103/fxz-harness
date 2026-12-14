@@ -85,12 +85,19 @@ type YouTubeOAuth struct {
 
 // GoogleWorkspaceOAuth stores encrypted Google OAuth 2.0 credentials for Gmail, Calendar & YouTube.
 type GoogleWorkspaceOAuth struct {
-	ClientID     string   `json:"client_id"`
-	ClientSecret string   `json:"client_secret"`
-	RefreshToken string   `json:"refresh_token"`
-	Email        string   `json:"email"`
-	Scopes       []string `json:"scopes,omitempty"`
-	ConnectedAt  string   `json:"connected_at"`
+	ClientID      string   `json:"client_id"`
+	ClientSecret  string   `json:"client_secret"`
+	RefreshToken  string   `json:"refresh_token"`
+	TokenClientID string   `json:"token_client_id,omitempty"`
+	Email         string   `json:"email"`
+	Scopes        []string `json:"scopes,omitempty"`
+	ConnectedAt   string   `json:"connected_at"`
+}
+
+// GoogleRefreshTokenEntry pairs a stored Google refresh token with the OAuth Client ID that minted it.
+type GoogleRefreshTokenEntry struct {
+	Token    string
+	ClientID string
 }
 
 type vaultPayload struct {
@@ -737,8 +744,9 @@ func (v *Vault) GetYouTubeOAuth() (*YouTubeOAuth, error) {
 	return &cp, nil
 }
 
-// ListActiveGoogleRefreshTokens returns all distinct non-empty refresh tokens stored in GoogleWorkspace or legacy YouTube slots.
-func (v *Vault) ListActiveGoogleRefreshTokens() ([]string, error) {
+// ListActiveGoogleRefreshTokenEntries returns all distinct non-empty refresh tokens stored in
+// GoogleWorkspace or legacy YouTube slots along with the Client ID that minted each token.
+func (v *Vault) ListActiveGoogleRefreshTokenEntries() ([]GoogleRefreshTokenEntry, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	p, _, err := v.loadLocked()
@@ -746,28 +754,37 @@ func (v *Vault) ListActiveGoogleRefreshTokens() ([]string, error) {
 		return nil, err
 	}
 	seen := make(map[string]struct{}, 2)
-	var out []string
-	for _, tok := range []string{
-		func() string {
-			if p.GoogleWorkspace != nil {
-				return strings.TrimSpace(p.GoogleWorkspace.RefreshToken)
+	var out []GoogleRefreshTokenEntry
+	if p.GoogleWorkspace != nil {
+		if tok := strings.TrimSpace(p.GoogleWorkspace.RefreshToken); tok != "" {
+			cid := strings.TrimSpace(p.GoogleWorkspace.TokenClientID)
+			if cid == "" {
+				cid = strings.TrimSpace(p.GoogleWorkspace.ClientID)
 			}
-			return ""
-		}(),
-		func() string {
-			if p.YouTube != nil {
-				return strings.TrimSpace(p.YouTube.RefreshToken)
-			}
-			return ""
-		}(),
-	} {
-		if tok == "" {
-			continue
-		}
-		if _, ok := seen[tok]; !ok {
 			seen[tok] = struct{}{}
-			out = append(out, tok)
+			out = append(out, GoogleRefreshTokenEntry{Token: tok, ClientID: cid})
 		}
+	}
+	if p.YouTube != nil {
+		if tok := strings.TrimSpace(p.YouTube.RefreshToken); tok != "" {
+			if _, ok := seen[tok]; !ok {
+				seen[tok] = struct{}{}
+				out = append(out, GoogleRefreshTokenEntry{Token: tok, ClientID: strings.TrimSpace(p.YouTube.ClientID)})
+			}
+		}
+	}
+	return out, nil
+}
+
+// ListActiveGoogleRefreshTokens returns all distinct non-empty refresh tokens stored in GoogleWorkspace or legacy YouTube slots.
+func (v *Vault) ListActiveGoogleRefreshTokens() ([]string, error) {
+	entries, err := v.ListActiveGoogleRefreshTokenEntries()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Token)
 	}
 	return out, nil
 }
@@ -790,6 +807,11 @@ func (v *Vault) SetGoogleWorkspaceClient(clientID, clientSecret string) error {
 	}
 	if p.GoogleWorkspace == nil {
 		p.GoogleWorkspace = &GoogleWorkspaceOAuth{}
+	}
+	if strings.TrimSpace(p.GoogleWorkspace.RefreshToken) != "" &&
+		strings.TrimSpace(p.GoogleWorkspace.TokenClientID) == "" &&
+		strings.TrimSpace(p.GoogleWorkspace.ClientID) != "" {
+		p.GoogleWorkspace.TokenClientID = strings.TrimSpace(p.GoogleWorkspace.ClientID)
 	}
 	p.GoogleWorkspace.ClientID = clientID
 	p.GoogleWorkspace.ClientSecret = clientSecret
@@ -829,6 +851,7 @@ func (v *Vault) SetGoogleWorkspaceRefreshTokenWithScopes(refreshToken, email str
 		}
 	}
 	p.GoogleWorkspace.RefreshToken = refreshToken
+	p.GoogleWorkspace.TokenClientID = strings.TrimSpace(p.GoogleWorkspace.ClientID)
 	p.GoogleWorkspace.Email = strings.TrimSpace(email)
 	p.GoogleWorkspace.ConnectedAt = v.nowFunc().UTC().Format(time.RFC3339)
 	if len(scopes) > 0 {
