@@ -142,6 +142,38 @@ func TestVaultAccountsPersistence(t *testing.T) {
 		t.Fatalf("unexpected yt oauth: %+v err=%v", yt, err)
 	}
 
+	// Unifying on GoogleWorkspace migrates legacy YouTube credentials, stores scopes, and clears legacy slot.
+	if err := v.SetGoogleWorkspaceRefreshTokenWithScopes("gw-rtok-1", "stephen@gmail.com", []string{
+		"https://www.googleapis.com/auth/gmail.modify",
+		"https://www.googleapis.com/auth/youtube.readonly",
+	}); err != nil {
+		t.Fatalf("SetGoogleWorkspaceRefreshTokenWithScopes: %v", err)
+	}
+	gw, err := v.GetGoogleWorkspaceOAuth()
+	if err != nil || gw.RefreshToken != "gw-rtok-1" || gw.ClientID != "cid" || gw.ClientSecret != "csec" || len(gw.Scopes) != 2 {
+		t.Fatalf("unexpected unified google workspace oauth: %+v err=%v", gw, err)
+	}
+	ytUnified, err := v.GetYouTubeOAuth()
+	if err != nil || ytUnified.RefreshToken != "gw-rtok-1" || ytUnified.AccountLabel != "stephen@gmail.com" || ytUnified.ClientID != "cid" {
+		t.Fatalf("expected GetYouTubeOAuth to prefer unified GoogleWorkspace token, got %+v err=%v", ytUnified, err)
+	}
+	tokens, err := v.ListActiveGoogleRefreshTokens()
+	if err != nil || len(tokens) != 1 || tokens[0] != "gw-rtok-1" {
+		t.Fatalf("expected exactly 1 active refresh token after unification, got %v err=%v", tokens, err)
+	}
+
+	// Ensure distinct legacy + workspace tokens are both listed before cleanup.
+	if err := v.SetYouTubeClient("cid", "csec"); err != nil {
+		t.Fatalf("SetYouTubeClient legacy: %v", err)
+	}
+	if err := v.SetYouTubeRefreshToken("legacy-rtok-2", "YT2"); err != nil {
+		t.Fatalf("SetYouTubeRefreshToken legacy: %v", err)
+	}
+	both, err := v.ListActiveGoogleRefreshTokens()
+	if err != nil || len(both) != 2 {
+		t.Fatalf("expected 2 distinct active refresh tokens, got %v err=%v", both, err)
+	}
+
 	// Ensure secrets are not plaintext on disk
 	raw, err := os.ReadFile(filepath.Join(dir, "vault.enc"))
 	if err != nil {
@@ -150,7 +182,7 @@ func TestVaultAccountsPersistence(t *testing.T) {
 	if len(raw) == 0 {
 		t.Fatal("vault.enc empty")
 	}
-	for _, secret := range []string{"pw1", "pw2", "wlpass", "csec", "rtok"} {
+	for _, secret := range []string{"pw1", "pw2", "wlpass", "csec", "rtok", "gw-rtok-1", "legacy-rtok-2"} {
 		if containsBytes(raw, []byte(secret)) {
 			t.Fatalf("plaintext secret %q found in vault.enc", secret)
 		}

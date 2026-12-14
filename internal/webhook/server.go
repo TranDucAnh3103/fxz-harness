@@ -151,6 +151,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.registerVaultRoutes(mux)
+	if s.linkPortal != nil {
+		s.linkPortal.registerGoogleOAuthRoutes(mux)
+	}
 	return mux
 }
 

@@ -50,7 +50,7 @@ CATEGORIES: list[dict[str, Any]] = [
                     "save-note", "notes", "memory", "forget", "reflect",
                     "np-set-pin", "np-unlock", "np-lock", "np-status", "np-metrics", "np-audit", "np-logs",
                     "vps-start", "vps-restart", "vps-boot-history", "quota",
-                    "yt-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
+                    "google-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
                     "wl-connect", "wl-import", "wl-list", "wl-stats",
                     "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add",
                     "clear-chat", "fxz",
@@ -115,7 +115,7 @@ CATEGORIES: list[dict[str, Any]] = [
                 "name": "wavelink",
                 "topic": "Quản lý WaveLink Audio & tự động import video từ playlist YouTube theo dõi",
                 "commands": [
-                    "yt-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
+                    "google-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
                     "wl-connect", "wl-import", "wl-list", "wl-stats", "clear-chat", "fxz",
                 ],
             },

@@ -55,7 +55,7 @@ func (g *GoogleWorkspaceClient) accessToken(ctx context.Context) (string, error)
 
 	cfg, err := g.vault.GetGoogleWorkspaceOAuth()
 	if err != nil || cfg.RefreshToken == "" || cfg.ClientID == "" || cfg.ClientSecret == "" {
-		return "", errors.New("chưa kết nối Gmail & Google Calendar — hãy chạy lệnh `/google-connect` trên Discord để cấp quyền OAuth 2.0")
+		return "", errors.New("chưa kết nối Gmail, Google Calendar & YouTube — hãy chạy lệnh `/google-connect` trên Discord để cấp quyền OAuth 2.0")
 	}
 	form := url.Values{}
 	form.Set("client_id", cfg.ClientID)
@@ -75,7 +75,11 @@ func (g *GoogleWorkspaceClient) accessToken(ctx context.Context) (string, error)
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("google oauth refresh HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		msg := strings.TrimSpace(string(raw))
+		if strings.Contains(strings.ToLower(msg), "invalid_grant") {
+			return "", errors.New("refresh token Google đã hết hạn hoặc bị thu hồi (invalid_grant) — hãy chạy /google-connect trên Discord để cấp lại")
+		}
+		return "", fmt.Errorf("google oauth refresh HTTP %d: %s", resp.StatusCode, msg)
 	}
 	var out struct {
 		AccessToken string `json:"access_token"`

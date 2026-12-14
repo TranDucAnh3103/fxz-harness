@@ -39,12 +39,13 @@ type pendingRouterOAuth struct {
 	ExpiresAt    time.Time
 }
 
-// LinkPortal serves one-time Tailscale web confirmation links for passwordless Google-account MemoStack linking
-// and interactive 9Router-Go OAuth provider onboarding.
+// LinkPortal serves one-time web confirmation links for passwordless Google-account MemoStack linking,
+// interactive 9Router-Go OAuth provider onboarding, and Google OAuth 2.0 Web Portal.
 type LinkPortal struct {
 	mu           sync.Mutex
 	pending      map[string]pendingMemoLink
 	routerOAuths map[string]*pendingRouterOAuth
+	googleOAuths map[string]*pendingGoogleOAuth
 	server       *Server
 	stopCh       chan struct{}
 	stopOnce     sync.Once
@@ -55,6 +56,7 @@ func NewLinkPortal(s *Server) *LinkPortal {
 	return &LinkPortal{
 		pending:      make(map[string]pendingMemoLink),
 		routerOAuths: make(map[string]*pendingRouterOAuth),
+		googleOAuths: make(map[string]*pendingGoogleOAuth),
 		server:       s,
 		stopCh:       make(chan struct{}),
 	}
@@ -105,6 +107,7 @@ func (lp *LinkPortal) Handler() http.Handler {
 	mux.HandleFunc("GET /link/9router", lp.handleGetRouterOAuth)
 	mux.HandleFunc("POST /link/9router", lp.handlePostRouterOAuth)
 	mux.HandleFunc("GET /link/9router/status", lp.handleGetRouterOAuthStatus)
+	lp.registerGoogleOAuthRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
