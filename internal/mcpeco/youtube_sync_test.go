@@ -462,3 +462,80 @@ func TestSyncYouTubePlaylistsDetailed_Chunk10SkipAndGrowth(t *testing.T) {
 		t.Fatalf("pass 3 chunk summaries unexpected: %+v", chunks)
 	}
 }
+
+func TestSyncYouTubePlaylistsRoutesLikedVideosByAccount(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "sync.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	v, err := vault.Open(filepath.Join(dir, "vault"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keys := make(map[string]string)
+	for _, id := range []string{"UC-account-a", "UC-account-b"} {
+		auth := vault.YouTubeOAuth{ClientID: "client", ClientSecret: "secret", RefreshToken: id, AccountLabel: id}
+		if err := v.SaveYouTubeAccount(id, auth); err != nil {
+			t.Fatal(err)
+		}
+		key, err := st.WatchYouTubePlaylist(ctx, "LL", id, "", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[id] = key
+	}
+	if keys["UC-account-a"] == keys["UC-account-b"] {
+		t.Fatal("liked videos share a watch key")
+	}
+
+	requests := make(chan string, 2)
+	ytServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "bad form", 400)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": r.Form.Get("refresh_token")})
+		case "/playlistItems":
+			if r.URL.Query().Get("playlistId") != "LL" {
+				http.Error(w, "wrong playlist", 400)
+				return
+			}
+			requests <- strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ytServer.Close()
+	oldTokenURL, oldAPIBase := youtubeOAuthTokenURL, youtubeAPIBaseURL
+	youtubeOAuthTokenURL, youtubeAPIBaseURL = ytServer.URL+"/token", ytServer.URL
+	defer func() { youtubeOAuthTokenURL, youtubeAPIBaseURL = oldTokenURL, oldAPIBase }()
+
+	targetReport, targetErr := SyncYouTubePlaylistsDetailed(ctx, st, NewYouTubeClient(v), NewWaveLinkClient(v), keys["UC-account-b"], 10)
+	if targetErr != nil || len(targetReport.PlaylistErrors) != 0 || targetReport.PlaylistsScanned != 1 || targetReport.FetchSources[keys["UC-account-b"]] != "oauth" {
+		t.Fatalf("targeted sync report=%+v err=%v", targetReport, targetErr)
+	}
+	if len(requests) != 1 || <-requests != "UC-account-b" {
+		t.Fatal("targeted sync must use only the selected OAuth account")
+	}
+
+	report, err := SyncYouTubePlaylistsDetailed(ctx, st, NewYouTubeClient(v), NewWaveLinkClient(v), "", 10)
+	if err != nil || len(report.PlaylistErrors) != 0 {
+		t.Fatalf("sync report=%+v err=%v", report, err)
+	}
+	seen := make(map[string]bool)
+	for len(requests) > 0 {
+		seen[<-requests] = true
+	}
+	for id, key := range keys {
+		if !seen[id] || report.FetchSources[key] != "oauth" {
+			t.Errorf("expected OAuth request for %s: accounts=%v sources=%v", id, seen, report.FetchSources)
+		}
+	}
+}

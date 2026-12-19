@@ -54,8 +54,9 @@ type YouTubePlaylistInfo struct {
 
 // YouTubeClient handles both unauthenticated Atom feed polling and Google OAuth 2.0 Data API v3.
 type YouTubeClient struct {
-	vault *vault.Vault
-	http  *http.Client
+	vault   *vault.Vault
+	account *vault.YouTubeOAuth
+	http    *http.Client
 
 	tokMu     sync.Mutex
 	cachedTok string
@@ -68,6 +69,11 @@ func NewYouTubeClient(v *vault.Vault) *YouTubeClient {
 		vault: v,
 		http:  httputil.NewLowMemClient(20 * time.Second),
 	}
+}
+
+// WithAccount gives the account its own access-token cache.
+func (c *YouTubeClient) WithAccount(auth *vault.YouTubeOAuth) *YouTubeClient {
+	return &YouTubeClient{vault: c.vault, http: c.http, account: auth}
 }
 
 // BuildOAuthConsentURL builds the Google OAuth 2.0 URL for read-only YouTube access.
@@ -176,8 +182,11 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 	}
 	c.tokMu.Unlock()
 
-	ytCfg, err := c.vault.GetYouTubeOAuth()
-	if err != nil || ytCfg.RefreshToken == "" || ytCfg.ClientID == "" || ytCfg.ClientSecret == "" {
+	ytCfg := c.account
+	if ytCfg == nil && c.vault != nil {
+		ytCfg, _ = c.vault.GetYouTubeOAuth()
+	}
+	if ytCfg == nil || ytCfg.RefreshToken == "" || ytCfg.ClientID == "" || ytCfg.ClientSecret == "" {
 		return "", false, nil
 	}
 	form := url.Values{}
@@ -200,7 +209,7 @@ func (c *YouTubeClient) fetchAccessToken(ctx context.Context) (string, bool, err
 	if resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(raw))
 		if strings.Contains(strings.ToLower(msg), "invalid_grant") {
-			return "", true, errors.New("refresh token Google đã hết hạn hoặc bị thu hồi (invalid_grant) — hãy chạy /google-connect trên Discord để cấp lại")
+			return "", true, errors.New("refresh token Google đã hết hạn hoặc bị thu hồi (invalid_grant) — hãy kết nối lại tài khoản trên Discord")
 		}
 		return "", true, fmt.Errorf("youtube oauth refresh HTTP %d: %s", resp.StatusCode, msg)
 	}
@@ -262,6 +271,11 @@ func (c *YouTubeClient) fetchMyChannelTitle(ctx context.Context, accessToken str
 
 // ListMyPlaylists lists all public, unlisted, and private playlists on the connected YouTube account.
 func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTubePlaylistInfo, error) {
+	items, _, err := c.ListMyPlaylistsPage(ctx, limit, "")
+	return items, err
+}
+
+func (c *YouTubeClient) ListMyPlaylistsPage(ctx context.Context, limit int, pageToken string) ([]YouTubePlaylistInfo, string, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 25
 	}
@@ -269,20 +283,23 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 	for attempt := 0; attempt < 2; attempt++ {
 		tok, configured, err := c.fetchAccessToken(ctx)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if !configured || tok == "" {
-			return nil, errors.New("chưa kết nối tài khoản Google/YouTube (hãy dùng /google-connect để xác thực OAuth 2.0)")
+			return nil, "", errors.New("chưa kết nối tài khoản Google/YouTube (hãy dùng /google-connect để xác thực OAuth 2.0)")
 		}
 		u := fmt.Sprintf("%s/playlists?part=snippet,contentDetails,status&mine=true&maxResults=%d", youtubeAPIBaseURL, limit)
+		if pageToken != "" {
+			u += "&pageToken=" + url.QueryEscape(pageToken)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 		_ = resp.Body.Close()
@@ -293,13 +310,14 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 			}
 		}
 		if resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("youtube list playlists HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+			return nil, "", fmt.Errorf("youtube list playlists HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 		raw = b
 		break
 	}
 	var payload struct {
-		Items []struct {
+		NextPageToken string `json:"nextPageToken"`
+		Items         []struct {
 			ID      string `json:"id"`
 			Snippet struct {
 				Title string `json:"title"`
@@ -313,7 +331,7 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	out := make([]YouTubePlaylistInfo, 0, len(payload.Items))
 	for _, it := range payload.Items {
@@ -324,7 +342,7 @@ func (c *YouTubeClient) ListMyPlaylists(ctx context.Context, limit int) ([]YouTu
 			ItemCount:  it.ContentDetails.ItemCount,
 		})
 	}
-	return out, nil
+	return out, payload.NextPageToken, nil
 }
 
 // FetchPlaylistItems fetches videos in playlistID using OAuth Data API v3 when connected (supporting private playlists),
@@ -347,7 +365,7 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 		limit = 1000
 	}
 	var oauthErr string
-	if c.vault != nil {
+	if c.vault != nil || c.account != nil {
 		for attempt := 0; attempt < 2; attempt++ {
 			tok, configured, err := c.fetchAccessToken(ctx)
 			if configured && err != nil {
@@ -373,6 +391,12 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 			}
 			break
 		}
+	}
+	if c.account != nil {
+		if oauthErr == "" {
+			oauthErr = "chưa có quyền đọc YouTube"
+		}
+		return PlaylistFetchResult{}, fmt.Errorf("không đọc được playlist của tài khoản đã chọn: %s", oauthErr)
 	}
 	feedURL := youtubeAtomBaseURL + "?playlist_id=" + url.QueryEscape(strings.TrimSpace(playlistID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)

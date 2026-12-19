@@ -105,6 +105,7 @@ type vaultPayload struct {
 	Memo                []MemoAccount                `json:"memo_accounts,omitempty"`
 	WaveLink            *WaveLinkAccount             `json:"wavelink,omitempty"`
 	YouTube             *YouTubeOAuth                `json:"youtube,omitempty"`
+	YouTubeAccounts     map[string]YouTubeOAuth      `json:"youtube_accounts,omitempty"`
 	GoogleWorkspace     *GoogleWorkspaceOAuth        `json:"google_workspace,omitempty"`
 	GroqAPIKey          string                       `json:"groq_api_key,omitempty"`
 	BackupAgePrivateKey string                       `json:"backup_age_private_key,omitempty"`
