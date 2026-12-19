@@ -758,11 +758,12 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_sync_now",
-		Description: "Scan watched YouTube playlists (10-video chunks, skipping sealed 10/10 chunks) and import new videos into WaveLink.",
+		Description: "For count questions use scan_only=true (no imports). Answer using playlist_counts.youtube_total, never fetched counts or historical chunks. Read all available YouTube pages (set force_rescan=true when asked to rescan, including sealed chunks) and import new videos into WaveLink. Always report coverage_warnings. Never claim a full scan if coverage_warnings or playlist_errors exist. Report pending_remaining separately.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"playlist":     map[string]any{"type": "string", "description": "Optional playlist ID/URL"},
+				"scan_only":    map[string]any{"type": "boolean", "description": "Count current YouTube items without modifying chunks or importing audio"},
 				"force_rescan": map[string]any{"type": "boolean", "description": "Recheck sealed chunks for videos still in the current YouTube playlist"},
 			},
 		},
@@ -770,19 +771,21 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			var in struct {
 				Playlist    string `json:"playlist"`
 				ForceRescan bool   `json:"force_rescan"`
+				ScanOnly    bool   `json:"scan_only"`
 			}
 			if len(bytes.TrimSpace(raw)) > 0 {
 				if err := json.Unmarshal(raw, &in); err != nil {
 					return "", fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
-			report, err := SyncYouTubePlaylistsWithOptions(ctx, st, yt, wl, in.Playlist, 15, in.ForceRescan)
+			report, err := scanWatched(ctx, st, yt, wl, in.Playlist, 15, in.ForceRescan, in.ScanOnly)
 			if err != nil && len(report.Results) == 0 {
 				return "", err
 			}
 			return marshalJSON(map[string]any{
-				"playlists_scanned":        report.PlaylistsScanned,
-				"total_playlist_items":     report.TotalPlaylistItems,
+				"coverage_warnings": report.CoverageWarnings,
+				"playlists_scanned": report.PlaylistsScanned,
+				"playlist_counts":   report.Counts, "scan_only": in.ScanOnly, "fetched_unique_available": report.TotalPlaylistItems,
 				"already_in_wavelink":      report.AlreadyInWaveLink,
 				"skipped_unavailable":      report.SkippedUnavailable,
 				"skipped_chunks":           report.SkippedChunks,
@@ -1233,7 +1236,15 @@ type SyncResult struct {
 var wavelinkImportSpacing = 6200 * time.Millisecond
 
 // SyncReport provides full diagnostics for a YouTube -> WaveLink playlist sync run.
+type PlaylistCount struct {
+	YouTubeTotal *int `json:"youtube_total"`
+	Rows         int  `json:"rows_received"`
+	Available    int  `json:"unique_available"`
+	Complete     bool `json:"complete"`
+}
 type SyncReport struct {
+	Counts                 map[string]PlaylistCount         `json:"playlist_counts"`
+	CoverageWarnings       []string                         `json:"coverage_warnings,omitempty"`
 	PlaylistsScanned       int                              `json:"playlists_scanned"`
 	TotalPlaylistItems     int                              `json:"total_playlist_items"`
 	AlreadyInWaveLink      int                              `json:"already_in_wavelink"`
@@ -1268,11 +1279,14 @@ func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouT
 // SyncYouTubePlaylistsWithOptions scans watched playlists using persistent 10-video chunks.
 // Force rescan rechecks current playlist videos against the WaveLink catalog.
 func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int, forceRescan bool) (SyncReport, error) {
+	return scanWatched(ctx, st, yt, wl, playlistFilter, maxNewImports, forceRescan, false)
+}
+func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int, forceRescan, scanOnly bool) (SyncReport, error) {
 	if maxNewImports <= 0 {
 		maxNewImports = 15
 	}
 	report := SyncReport{
-		FetchSources:   make(map[string]string),
+		Counts: make(map[string]PlaylistCount), FetchSources: make(map[string]string),
 		ChunkSummaries: make(map[string][]store.PlaylistChunk),
 	}
 	pls, err := st.ListWatchedPlaylists(ctx)
@@ -1338,18 +1352,25 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 		if sourceID == "" {
 			sourceID = pl.PlaylistID
 		}
-		fetchRes, fetchErr := client.FetchPlaylistItemsDetailed(ctx, sourceID, 500)
+		fetchRes, fetchErr := client.FetchPlaylistItemsDetailed(ctx, sourceID, 0)
 		if fetchErr != nil {
 			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, fetchErr))
 			continue
 		}
 		srcInfo := fetchRes.Source
+		if warning := fetchRes.coverageWarning(); warning != "" {
+			report.CoverageWarnings = append(report.CoverageWarnings, pl.PlaylistID+" "+warning)
+		}
 		if fetchRes.OAuthError != "" {
 			srcInfo += " (oauth_err: " + fetchRes.OAuthError + ")"
 		}
 		report.FetchSources[pl.PlaylistID] = srcInfo
 		report.TotalPlaylistItems += len(fetchRes.Items)
 		report.SkippedUnavailable += fetchRes.SkippedUnavailable
+		report.Counts[pl.PlaylistID] = PlaylistCount{YouTubeTotal: fetchRes.Expected, Rows: fetchRes.Rows, Available: len(fetchRes.Items), Complete: fetchRes.coverageWarning() == ""}
+		if scanOnly {
+			continue
+		}
 
 		plTitle := pl.Title
 		if plTitle == "" {
@@ -1369,6 +1390,9 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 		}
 		if assigned, err := st.AssignVideosToPlaylistChunks(ctx, pl.PlaylistID, chunkInputs, store.DefaultYTChunkCapacity); err == nil {
 			report.NewVideosAssigned += assigned
+		} else {
+			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s assign chunks: %v", pl.PlaylistID, err))
+			continue
 		}
 
 		chunks, err := st.ListPlaylistChunks(ctx, pl.PlaylistID, false)
