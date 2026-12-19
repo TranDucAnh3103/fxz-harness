@@ -1281,7 +1281,11 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 	}
 	var filterID string
 	if strings.TrimSpace(playlistFilter) != "" {
-		filterID, _ = store.NormalizePlaylistID(playlistFilter)
+		var filterErr error
+		filterID, filterErr = store.NormalizePlaylistID(playlistFilter)
+		if filterErr != nil {
+			return report, filterErr
+		}
 	}
 
 	var existingWL map[string]int64
@@ -1303,6 +1307,7 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 	totalCalls := 0
 	var lastImportStart time.Time
 
+	accountClients := make(map[string]*YouTubeClient)
 	for _, pl := range pls {
 		if !pl.Enabled {
 			continue
@@ -1315,7 +1320,28 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 			_ = st.ResetPlaylistChunkSkips(ctx, pl.PlaylistID)
 		}
 
-		fetchRes, fetchErr := yt.FetchPlaylistItemsDetailed(ctx, pl.PlaylistID, 500)
+		client := yt
+		if strings.HasPrefix(pl.PlaylistID, "likes-") && (pl.AccountID == "" || pl.SourcePlaylistID == "") {
+			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: thiếu liên kết tài khoản hoặc playlist YouTube; hãy chọn lại nguồn trong /yt-watch", pl.PlaylistID))
+			continue
+		}
+		if pl.AccountID != "" {
+			client = accountClients[pl.AccountID]
+			if client == nil {
+				auth, err := yt.vault.GetYouTubeAccount(pl.AccountID)
+				if err != nil {
+					report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, err))
+					continue
+				}
+				client = yt.WithAccount(auth)
+				accountClients[pl.AccountID] = client
+			}
+		}
+		sourceID := pl.SourcePlaylistID
+		if sourceID == "" {
+			sourceID = pl.PlaylistID
+		}
+		fetchRes, fetchErr := client.FetchPlaylistItemsDetailed(ctx, sourceID, 500)
 		if fetchErr != nil {
 			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, fetchErr))
 			continue

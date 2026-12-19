@@ -101,25 +101,43 @@ func (s *Store) migrate(ctx context.Context) error {
 		{version: 4, file: "004_ecosystem.sql"},
 		{version: 5, file: "005_static_facts.sql"},
 		{version: 6, file: "006_yt_sync_chunks.sql"},
+		{version: 7, file: "007_yt_watch_accounts.sql"},
 	}
 	for _, st := range steps {
-		var applied int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, st.version).Scan(&applied); err != nil {
-			return fmt.Errorf("check schema_migrations %d: %w", st.version, err)
+		if err := s.applyMigration(ctx, st.version, st.file); err != nil {
+			return err
 		}
-		if applied > 0 {
-			continue
-		}
-		raw, err := migrations.FS.ReadFile(st.file)
-		if err != nil {
-			return fmt.Errorf("read migration %s: %w", st.file, err)
-		}
-		if _, err := s.db.ExecContext(ctx, string(raw)); err != nil {
-			return fmt.Errorf("exec migration %s: %w", st.file, err)
-		}
-		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)`, st.version); err != nil {
-			return fmt.Errorf("record schema migration %d: %w", st.version, err)
-		}
+	}
+	return nil
+}
+
+func (s *Store) applyMigration(ctx context.Context, version int, file string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migration %s: %w", file, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Claim and apply in the same transaction so a failed ALTER can be retried.
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)`, version)
+	if err != nil {
+		return fmt.Errorf("claim schema migration %d: %w", version, err)
+	}
+	applied, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check schema migration claim %d: %w", version, err)
+	}
+	if applied == 0 {
+		return nil
+	}
+	raw, err := migrations.FS.ReadFile(file)
+	if err != nil {
+		return fmt.Errorf("read migration %s: %w", file, err)
+	}
+	if _, err := tx.ExecContext(ctx, string(raw)); err != nil {
+		return fmt.Errorf("exec migration %s: %w", file, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration %s: %w", file, err)
 	}
 	return nil
 }

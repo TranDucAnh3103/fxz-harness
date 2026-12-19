@@ -10,11 +10,13 @@ import (
 
 // WatchedPlaylist represents a YouTube playlist watched for automatic WaveLink imports.
 type WatchedPlaylist struct {
-	PlaylistID      string `json:"playlist_id"`
-	Title           string `json:"title"`
-	NotifyChannelID string `json:"notify_channel_id"`
-	Enabled         bool   `json:"enabled"`
-	AddedAt         string `json:"added_at"`
+	PlaylistID       string `json:"playlist_id"`
+	AccountID        string `json:"account_id,omitempty"`
+	SourcePlaylistID string `json:"source_playlist_id,omitempty"`
+	Title            string `json:"title"`
+	NotifyChannelID  string `json:"notify_channel_id"`
+	Enabled          bool   `json:"enabled"`
+	AddedAt          string `json:"added_at"`
 }
 
 // ImportedVideo records a YouTube video imported into WaveLink (for deduplication and reporting).
@@ -71,18 +73,31 @@ func NormalizePlaylistID(raw string) (string, error) {
 
 // WatchPlaylist adds or re-enables a YouTube playlist for automatic monitoring.
 func (s *Store) WatchPlaylist(ctx context.Context, playlistIDOrURL, title, notifyChannelID string) (string, error) {
-	pid, err := NormalizePlaylistID(playlistIDOrURL)
+	return s.WatchYouTubePlaylist(ctx, playlistIDOrURL, title, notifyChannelID, "")
+}
+
+func (s *Store) WatchYouTubePlaylist(ctx context.Context, playlistIDOrURL, title, notifyChannelID, accountID string) (string, error) {
+	sourceID, err := NormalizePlaylistID(playlistIDOrURL)
 	if err != nil {
 		return "", err
 	}
+	pid := sourceID
+	if sourceID == "LL" && accountID != "" {
+		pid, err = NormalizePlaylistID("likes-" + accountID)
+		if err != nil {
+			return "", err
+		}
+	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO yt_watched_playlists(playlist_id, title, notify_channel_id, enabled)
-		VALUES (?, ?, ?, 1)
+		INSERT INTO yt_watched_playlists(playlist_id, title, notify_channel_id, enabled, account_id, source_playlist_id)
+		VALUES (?, ?, ?, 1, ?, ?)
 		ON CONFLICT(playlist_id) DO UPDATE SET
 			title = CASE WHEN excluded.title != '' THEN excluded.title ELSE yt_watched_playlists.title END,
 			notify_channel_id = CASE WHEN excluded.notify_channel_id != '' THEN excluded.notify_channel_id ELSE yt_watched_playlists.notify_channel_id END,
-			enabled = 1`,
-		pid, strings.TrimSpace(title), strings.TrimSpace(notifyChannelID))
+			enabled = 1,
+        account_id = CASE WHEN excluded.account_id != '' THEN excluded.account_id ELSE yt_watched_playlists.account_id END,
+        source_playlist_id = excluded.source_playlist_id`,
+		pid, strings.TrimSpace(title), strings.TrimSpace(notifyChannelID), accountID, sourceID)
 	if err != nil {
 		return "", fmt.Errorf("watch playlist %s: %w", pid, err)
 	}
@@ -107,7 +122,7 @@ func (s *Store) UnwatchPlaylist(ctx context.Context, playlistIDOrURL string) (st
 // ListWatchedPlaylists returns all configured watched playlists.
 func (s *Store) ListWatchedPlaylists(ctx context.Context) ([]WatchedPlaylist, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT playlist_id, title, notify_channel_id, enabled, added_at
+		SELECT playlist_id, title, notify_channel_id, enabled, added_at, account_id, source_playlist_id
 		FROM yt_watched_playlists
 		ORDER BY added_at DESC, playlist_id ASC`)
 	if err != nil {
@@ -119,7 +134,7 @@ func (s *Store) ListWatchedPlaylists(ctx context.Context) ([]WatchedPlaylist, er
 	for rows.Next() {
 		var w WatchedPlaylist
 		var enabledInt int
-		if err := rows.Scan(&w.PlaylistID, &w.Title, &w.NotifyChannelID, &enabledInt, &w.AddedAt); err != nil {
+		if err := rows.Scan(&w.PlaylistID, &w.Title, &w.NotifyChannelID, &enabledInt, &w.AddedAt, &w.AccountID, &w.SourcePlaylistID); err != nil {
 			return nil, fmt.Errorf("scan watched playlist: %w", err)
 		}
 		w.Enabled = enabledInt != 0
