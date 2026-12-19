@@ -461,6 +461,26 @@ func TestSyncYouTubePlaylistsDetailed_Chunk10SkipAndGrowth(t *testing.T) {
 	if chunks := rep3.ChunkSummaries[pid]; len(chunks) != 2 || !chunks[0].Skip || chunks[1].VideoCount != 2 || chunks[1].Skip {
 		t.Fatalf("pass 3 chunk summaries unexpected: %+v", chunks)
 	}
+	// Removed videos remain in historical chunks. A force rescan can retry
+	// only videos present in the latest successful source response.
+	playlistSize.Store(7)
+	importedOrder = nil
+	rep4, err := SyncYouTubePlaylistsWithOptions(ctx, st, yt, wl, pid, 20, true)
+	if err != nil || len(rep4.PlaylistErrors) != 0 || rep4.ImportedCount != 7 || len(importedOrder) != 7 {
+		t.Fatalf("force rescan imported outside current source: imports=%v report=%+v err=%v", importedOrder, rep4, err)
+	}
+	for i, vid := range importedOrder {
+		if vid != fmt.Sprintf("cv-%02d", i+1) {
+			t.Fatalf("force rescan imported removed video %s (all imports: %v)", vid, importedOrder)
+		}
+	}
+	playlistSize.Store(0)
+	importedOrder = nil
+	rep5, err := SyncYouTubePlaylistsWithOptions(ctx, st, yt, wl, pid, 20, true)
+	if err != nil || len(rep5.PlaylistErrors) != 0 || rep5.ImportedCount != 0 || len(importedOrder) != 0 {
+		t.Fatalf("empty source must not replay history: imports=%v report=%+v err=%v", importedOrder, rep5, err)
+	}
+
 }
 
 func TestSyncYouTubePlaylistsRoutesLikedVideosByAccount(t *testing.T) {

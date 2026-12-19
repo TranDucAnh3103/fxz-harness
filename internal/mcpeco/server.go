@@ -763,7 +763,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			"type": "object",
 			"properties": map[string]any{
 				"playlist":     map[string]any{"type": "string", "description": "Optional playlist ID/URL"},
-				"force_rescan": map[string]any{"type": "boolean", "description": "Set true to reset skip=0 and re-verify sealed 10-video chunks"},
+				"force_rescan": map[string]any{"type": "boolean", "description": "Recheck sealed chunks for videos still in the current YouTube playlist"},
 			},
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -1266,7 +1266,7 @@ func SyncYouTubePlaylistsDetailed(ctx context.Context, st *store.Store, yt *YouT
 }
 
 // SyncYouTubePlaylistsWithOptions scans watched playlists using persistent 10-video chunks.
-// Set forceRescan=true to temporarily clear chunk skip flags and re-verify against WaveLink catalog.
+// Force rescan rechecks current playlist videos against the WaveLink catalog.
 func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int, forceRescan bool) (SyncReport, error) {
 	if maxNewImports <= 0 {
 		maxNewImports = 15
@@ -1316,9 +1316,6 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 			continue
 		}
 		report.PlaylistsScanned++
-		if forceRescan {
-			_ = st.ResetPlaylistChunkSkips(ctx, pl.PlaylistID)
-		}
 
 		client := yt
 		if strings.HasPrefix(pl.PlaylistID, "likes-") && (pl.AccountID == "" || pl.SourcePlaylistID == "") {
@@ -1359,8 +1356,10 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 			plTitle = fetchRes.Title
 		}
 
+		currentVideos := make(map[string]struct{}, len(fetchRes.Items))
 		chunkInputs := make([]store.PlaylistChunkItem, 0, len(fetchRes.Items))
 		for _, it := range fetchRes.Items {
+			currentVideos[it.VideoID] = struct{}{}
 			chunkInputs = append(chunkInputs, store.PlaylistChunkItem{
 				VideoID:      it.VideoID,
 				Title:        it.Title,
@@ -1382,7 +1381,6 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 			// Full 10/10 synced chunk with skip=true is skipped immediately in O(1) without querying WaveLink.
 			if ch.Skip && !forceRescan {
 				report.SkippedChunks++
-				report.AlreadyInWaveLink += ch.SyncedCount
 				continue
 			}
 
@@ -1396,7 +1394,7 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 			needsCatalogCheck := forceRescan
 			if !needsCatalogCheck {
 				for _, it := range chItems {
-					if it.Status != "imported" && it.Status != "duplicate" {
+					if _, current := currentVideos[it.VideoID]; current && it.Status != "imported" && it.Status != "duplicate" {
 						needsCatalogCheck = true
 						break
 					}
@@ -1407,6 +1405,10 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 			}
 
 			for _, item := range chItems {
+				// Chunk records also contain videos removed from the source since an earlier sync.
+				if _, current := currentVideos[item.VideoID]; !current {
+					continue
+				}
 				if !forceRescan && (item.Status == "imported" || item.Status == "duplicate") {
 					report.AlreadyInWaveLink++
 					continue
