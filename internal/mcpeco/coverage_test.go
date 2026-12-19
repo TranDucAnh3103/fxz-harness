@@ -7,16 +7,17 @@ import (
 	"github.com/tranducanh3103/harness-agent/internal/vault"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestPlaylistCoverage(t *testing.T) {
 	for _, tc := range []struct {
-		id                  string
-		first, second, want int
-		partial             bool
-	}{{"LL", 7, 7, 7, true}, {"LL", 7, 83, 83, false}, {"PLabc", 83, 0, 83, false}, {"PLabc", 7, 0, 7, true}} {
+		id                         string
+		first, second, want, total int
+		partial                    bool
+	}{{"LL", 7, 7, 7, 83, true}, {"LL", 7, 83, 83, 83, false}, {"PLabc", 83, 0, 83, 83, false}, {"PLabc", 7, 0, 7, 83, true}, {"LL", 7, 5051, 5051, 5051, false}, {"PLlarge", 5051, 0, 5051, 5051, false}} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
@@ -26,7 +27,7 @@ func TestPlaylistCoverage(t *testing.T) {
 					fmt.Fprint(w, `{"access_token":"test"}`)
 					return
 				case "/playlists":
-					fmt.Fprint(w, `{"items":[{"contentDetails":{"itemCount":83}}]}`)
+					fmt.Fprintf(w, `{"items":[{"contentDetails":{"itemCount":%d}}]}`, tc.total)
 					return
 				case "/videos":
 					if tc.id != "LL" || q.Get("myRating") != "like" {
@@ -38,14 +39,11 @@ func TestPlaylistCoverage(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				start := 0
-				if q.Get("pageToken") == "more" {
-					start = 50
-				}
+				start, _ := strconv.Atoi(q.Get("pageToken"))
 				next := ""
-				if n > 50 && start == 0 {
-					next = "more"
-					n = 50
+				if n > start+50 {
+					n = start + 50
+					next = strconv.Itoa(n)
 				}
 				items := []any{}
 				for i := start; i < n; i++ {
@@ -72,10 +70,25 @@ func TestPlaylistCoverage(t *testing.T) {
 			if e = v.SetYouTubeRefreshToken("r", "u"); e != nil {
 				t.Fatal(e)
 			}
-			x, e := NewYouTubeClient(v).FetchPlaylistItemsDetailed(context.Background(), tc.id, 5000)
+			x, e := NewYouTubeClient(v).FetchPlaylistItemsDetailed(context.Background(), tc.id, 0)
 			if e != nil || len(x.Items) != tc.want || strings.Contains(x.coverageWarning(), "7/83") != tc.partial || (!tc.partial && x.coverageWarning() != "") {
 				t.Fatal(e, len(x.Items), x.coverageWarning())
 			}
 		})
+	}
+}
+
+func TestPlaylistRepeatedToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"nextPageToken":"loop","items":[]}`)
+	}))
+	defer srv.Close()
+	old := youtubeAPIBaseURL
+	defer func() { youtubeAPIBaseURL = old }()
+	youtubeAPIBaseURL = srv.URL
+	rows := 0
+	_, _, cut, err := NewYouTubeClient(nil).fetchPlaylistItemsOAuth(context.Background(), "token", "PL", 0, &rows, false)
+	if err != nil || !cut {
+		t.Fatal("repeated token must mark incomplete", err)
 	}
 }

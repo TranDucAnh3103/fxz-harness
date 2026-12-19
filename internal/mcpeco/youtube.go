@@ -357,15 +357,9 @@ func (c *YouTubeClient) FetchPlaylistItems(ctx context.Context, playlistID strin
 	return res.Title, res.Items, nil
 }
 
-// FetchPlaylistItemsDetailed fetches paginated playlist items (up to limit, default 500) via OAuth Data API v3
+// FetchPlaylistItemsDetailed fetches paginated playlist items (nonpositive limit follows all pages) via OAuth Data API v3
 // with explicit Atom feed fallback diagnostics when OAuth fails or is unconfigured.
 func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlistID string, limit int) (PlaylistFetchResult, error) {
-	if limit <= 0 {
-		limit = 500
-	}
-	if limit > 5000 {
-		limit = 5000
-	}
 	var oauthErr string
 	if c.vault != nil || c.account != nil {
 		for attempt := 0; attempt < 2; attempt++ {
@@ -436,7 +430,7 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 		return PlaylistFetchResult{}, err
 	}
 	truncated := false
-	if len(items) > limit {
+	if limit > 0 && len(items) > limit {
 		items = items[:limit]
 		truncated = true
 	}
@@ -452,16 +446,16 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 var errYouTubeUnauthorized = errors.New("youtube oauth unauthorized")
 
 func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken, playlistID string, limit int, rows *int, ratings bool) ([]YouTubeVideoItem, int, bool, error) {
-	const maxPages = 100
-	out := make([]YouTubeVideoItem, 0, min(limit, 50))
+	tokens := make(map[string]bool)
+	out := make([]YouTubeVideoItem, 0, 50)
 	seen := make(map[string]bool)
 	pageToken := ""
 	skippedUnavailable := 0
 	truncated := false
 
-	for page := 0; page < maxPages && len(out) < limit; page++ {
+	for limit <= 0 || len(out) < limit {
 		pageSize := 50
-		if rem := limit - len(out); rem < pageSize {
+		if rem := limit - len(out); limit > 0 && rem < pageSize {
 			pageSize = rem
 		}
 		u := fmt.Sprintf("%s/playlistItems?part=snippet,contentDetails&playlistId=%s&maxResults=%d",
@@ -538,7 +532,7 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 				PublishedAt:  it.Snippet.PublishedAt,
 				URL:          "https://www.youtube.com/watch?v=" + vid,
 			})
-			if len(out) >= limit {
+			if limit > 0 && len(out) >= limit {
 				break
 			}
 		}
@@ -547,6 +541,10 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 			break
 		}
 		pageToken = payload.NextPageToken
+		if tokens[pageToken] {
+			return out, skippedUnavailable, true, nil
+		}
+		tokens[pageToken] = true
 	}
 	if pageToken != "" {
 		truncated = true

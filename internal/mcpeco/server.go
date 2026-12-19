@@ -758,7 +758,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_sync_now",
-		Description: "Scan watched YouTube playlists (10-video chunks, skipping sealed 10/10 chunks) and import new videos into WaveLink. Always report coverage_warnings. Never claim a full scan when warnings exist.",
+		Description: "Read all available YouTube pages (set force_rescan=true when asked to rescan, including sealed chunks) and import new videos into WaveLink. Always report coverage_warnings. Never claim a full scan if coverage_warnings or playlist_errors exist. Report pending_remaining separately.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -1340,7 +1340,7 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 		if sourceID == "" {
 			sourceID = pl.PlaylistID
 		}
-		fetchRes, fetchErr := client.FetchPlaylistItemsDetailed(ctx, sourceID, 5000)
+		fetchRes, fetchErr := client.FetchPlaylistItemsDetailed(ctx, sourceID, 0)
 		if fetchErr != nil {
 			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, fetchErr))
 			continue
@@ -1374,6 +1374,9 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 		}
 		if assigned, err := st.AssignVideosToPlaylistChunks(ctx, pl.PlaylistID, chunkInputs, store.DefaultYTChunkCapacity); err == nil {
 			report.NewVideosAssigned += assigned
+		} else {
+			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s assign chunks: %v", pl.PlaylistID, err))
+			continue
 		}
 
 		chunks, err := st.ListPlaylistChunks(ctx, pl.PlaylistID, false)
