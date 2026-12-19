@@ -311,6 +311,7 @@ func (s *Server) handleInternalYouTubeSync(w http.ResponseWriter, r *http.Reques
 		"failed_count":             report.FailedCount,
 		"pending_remaining":        report.PendingRemaining,
 		"reconciled_with_wavelink": report.ReconciledWithWaveLink,
+		"coverage_warnings":        report.CoverageWarnings,
 		"playlist_errors":          report.PlaylistErrors,
 		"results":                  report.Results,
 	})
