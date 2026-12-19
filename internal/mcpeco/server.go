@@ -763,6 +763,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 			"type": "object",
 			"properties": map[string]any{
 				"playlist":     map[string]any{"type": "string", "description": "Optional playlist ID/URL"},
+				"scheduled":    map[string]any{"type": "boolean", "description": "Only for hourly cron. Always omit for manual requests, even during rest hours."},
 				"scan_only":    map[string]any{"type": "boolean", "description": "Count current YouTube items without modifying chunks or importing audio"},
 				"force_rescan": map[string]any{"type": "boolean", "description": "Recheck sealed chunks for videos still in the current YouTube playlist"},
 			},
@@ -772,11 +773,18 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				Playlist    string `json:"playlist"`
 				ForceRescan bool   `json:"force_rescan"`
 				ScanOnly    bool   `json:"scan_only"`
+				Scheduled   bool   `json:"scheduled"`
 			}
 			if len(bytes.TrimSpace(raw)) > 0 {
 				if err := json.Unmarshal(raw, &in); err != nil {
 					return "", fmt.Errorf("invalid arguments: %w", err)
 				}
+			}
+			if in.Scheduled {
+				if in.ScanOnly || in.ForceRescan || in.Playlist != "" {
+					return "", fmt.Errorf("scheduled scans cover all watched playlists")
+				}
+				return hourlySync(ctx, st, time.Now(), func() (SyncReport, error) { return scanWatched(ctx, st, yt, wl, "", 15, false, false) })
 			}
 			report, err := scanWatched(ctx, st, yt, wl, in.Playlist, 15, in.ForceRescan, in.ScanOnly)
 			if err != nil && len(report.Results) == 0 {
