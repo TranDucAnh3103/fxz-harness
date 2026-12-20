@@ -376,11 +376,26 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 			if apiErr == nil {
 				expected := c.playlistCount(ctx, tok, playlistID)
 				source := "oauth"
-				if playlistID == "LL" && expected != nil && rows < *expected && !truncated {
+				if playlistID == "LL" && expected != nil && len(items) < *expected && limit <= 0 {
 					var n int
-					if liked, missing, cut, err := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit, &n, true); err == nil && len(liked) > len(items) {
-						items, skipped, truncated, rows, source = liked, missing, cut, n, "oauth_myRating"
+					if liked, missing, cut, err := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit, &n, true); err == nil {
+						merged := mergeLikes(items, liked)
+						if len(merged) > len(items) {
+							source = "oauth+myRating"
+							if len(merged) == len(liked) {
+								source = "oauth_myRating"
+								skipped, truncated, rows = missing, cut, n
+							} else {
+								rows = len(merged)
+								skipped = 0
+								truncated = truncated || cut
+							}
+							items = merged
+						}
 					}
+				}
+				if playlistID == "LL" && expected != nil && len(items) != *expected {
+					truncated = true
 				}
 				return PlaylistFetchResult{
 					Expected: expected, Rows: rows,

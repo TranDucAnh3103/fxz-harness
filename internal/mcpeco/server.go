@@ -1290,6 +1290,16 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 	return scanWatched(ctx, st, yt, wl, playlistFilter, maxNewImports, forceRescan, false)
 }
 func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int, forceRescan, scanOnly bool) (SyncReport, error) {
+	if !scanOnly {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
+		defer cancel()
+		release, err := st.ClaimYouTubeSync(ctx)
+		if err != nil {
+			return SyncReport{}, err
+		}
+		defer release()
+	}
 	if maxNewImports <= 0 {
 		maxNewImports = 15
 	}
@@ -1365,6 +1375,12 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 			report.PlaylistErrors = append(report.PlaylistErrors, fmt.Sprintf("%s: %v", pl.PlaylistID, fetchErr))
 			continue
 		}
+		likes := sourceID == "LL" && pl.AccountID != ""
+		if likes && fetchRes.Expected != nil && len(fetchRes.Items) < *fetchRes.Expected {
+			if err := client.recoverRatedLikes(ctx, st, pl.PlaylistID, &fetchRes); err != nil {
+				report.CoverageWarnings = append(report.CoverageWarnings, pl.PlaylistID+" chưa kiểm tra được lượt thích đã lưu: "+err.Error())
+			}
+		}
 		srcInfo := fetchRes.Source
 		if warning := fetchRes.coverageWarning(); warning != "" {
 			report.CoverageWarnings = append(report.CoverageWarnings, pl.PlaylistID+" "+warning)
@@ -1380,6 +1396,17 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 			continue
 		}
 
+		// Reconcile every live like, even in sealed chunks. A stale local row is
+		// neither proof of membership nor proof the audio still exists.
+		reconcile := forceRescan || likes
+		if likes && len(fetchRes.Items) > 0 {
+			ensureCatalog()
+			if !report.ReconciledWithWaveLink {
+				report.PlaylistErrors = append(report.PlaylistErrors, pl.PlaylistID+" không đọc được WaveLink, hoãn import để tránh trùng")
+				report.PendingRemaining += len(fetchRes.Items)
+				continue
+			}
+		}
 		plTitle := pl.Title
 		if plTitle == "" {
 			plTitle = fetchRes.Title
@@ -1411,7 +1438,7 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 
 		for _, ch := range chunks {
 			// Full 10/10 synced chunk with skip=true is skipped immediately in O(1) without querying WaveLink.
-			if ch.Skip && !forceRescan {
+			if ch.Skip && !reconcile {
 				report.SkippedChunks++
 				continue
 			}
@@ -1423,7 +1450,7 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 				continue
 			}
 
-			needsCatalogCheck := forceRescan
+			needsCatalogCheck := reconcile
 			if !needsCatalogCheck {
 				for _, it := range chItems {
 					if _, current := currentVideos[it.VideoID]; current && it.Status != "imported" && it.Status != "duplicate" {
@@ -1441,7 +1468,7 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 				if _, current := currentVideos[item.VideoID]; !current {
 					continue
 				}
-				if !forceRescan && (item.Status == "imported" || item.Status == "duplicate") {
+				if !reconcile && (item.Status == "imported" || item.Status == "duplicate") {
 					report.AlreadyInWaveLink++
 					continue
 				}
