@@ -41,7 +41,7 @@ func hourlySync(ctx context.Context, st *store.Store, now time.Time, run func() 
 	if err != nil {
 		return "", err
 	}
-	if r.ImportedCount > 0 || r.PendingRemaining > 0 || r.FailedCount > 0 || len(r.PlaylistErrors) > 0 || r.PlaylistsScanned == 0 {
+	if r.ImportedCount > 0 || r.PendingRemaining > 0 || r.FailedCount > 0 || len(r.PlaylistErrors) > 0 || len(r.CoverageWarnings) > 0 || r.PlaylistsScanned == 0 {
 		state.Empty = 0
 	} else {
 		state.Empty++
