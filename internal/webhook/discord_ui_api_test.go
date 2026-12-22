@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -37,6 +39,13 @@ func TestDiscordUIActionAPI_StoreAndFallbacks(t *testing.T) {
 		Vault:         v,
 	})
 	t.Setenv("FXZ_IPC_REQUIRE_ENC", "false")
+	t.Setenv("PICOCLAW_CONFIG", filepath.Join(t.TempDir(), "nonexistent-picoclaw.json"))
+	picoclawMCPEnvOnce = sync.Once{}
+	picoclawMCPEnv = nil
+	t.Cleanup(func() {
+		picoclawMCPEnvOnce = sync.Once{}
+		picoclawMCPEnv = nil
+	})
 	t.Setenv("JIRA_BASE_URL", "")
 	t.Setenv("JIRA_EMAIL", "")
 	t.Setenv("JIRA_API_TOKEN", "")
@@ -174,6 +183,29 @@ func TestDiscordUIActionAPI_StoreAndFallbacks(t *testing.T) {
 	status, out = postInternalPlain(t, ts, "/internal/ui/action", map[string]any{"action": "non_existent_op"})
 	if status != http.StatusBadRequest || out["ok"] != false {
 		t.Fatalf("unknown action expected 400, got status=%d out=%+v", status, out)
+	}
+}
+
+func TestUIConfigEnvFallsBackToPicoclawConfigJSON(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "picoclaw-config.json")
+	raw := `{"tools":{"mcpServers":{"fxz":{"env":{"JIRA_BASE_URL":"https://jira.local","LARK_APP_ID":"cli_test"}}}}}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	t.Setenv("PICOCLAW_CONFIG", cfgPath)
+	t.Setenv("JIRA_BASE_URL", "")
+	t.Setenv("LARK_APP_ID", "")
+	picoclawMCPEnvOnce = sync.Once{}
+	picoclawMCPEnv = nil
+	t.Cleanup(func() {
+		picoclawMCPEnvOnce = sync.Once{}
+		picoclawMCPEnv = nil
+	})
+	if got := uiConfigEnv("JIRA_BASE_URL"); got != "https://jira.local" {
+		t.Fatalf("uiConfigEnv(JIRA_BASE_URL) = %q, want https://jira.local", got)
+	}
+	if got := uiConfigEnv("LARK_APP_ID"); got != "cli_test" {
+		t.Fatalf("uiConfigEnv(LARK_APP_ID) = %q, want cli_test", got)
 	}
 }
 
