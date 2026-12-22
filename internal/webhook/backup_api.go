@@ -137,29 +137,47 @@ func (s *Server) handleBackupList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hasKey, _ := s.vault.HasBackupAgeKey()
-	keyBadge := "Chưa lưu khóa Age trong Vault (hãy chạy `/backup-set-key` hoặc dán trực tiếp trong popup restore)"
+	keyBadge := "Chưa lưu khóa giải mã Age trong Vault (bấm nút Lưu khóa giải mã hoặc nhập trực tiếp khi khôi phục)"
 	if hasKey {
-		keyBadge = "Đã lưu khóa giải mã Age mã hóa trong Vault (không cần dán lại khi restore)"
+		keyBadge = "Đã lưu khóa giải mã Age an toàn trong Vault"
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), backupListTimeout)
 	defer cancel()
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Danh sách Backup Google Drive (tier `%s`)\n", tier))
-	sb.WriteString(fmt.Sprintf("Trạng thái khóa giải mã: %s\n", keyBadge))
+	sb.WriteString(fmt.Sprintf("Danh sách Sao lưu Google Drive (%s)\n", tier))
+	sb.WriteString(fmt.Sprintf("Khóa giải mã: %s\n", keyBadge))
 
+	type backupTargetEntry struct {
+		Target string   `json:"target"`
+		Label  string   `json:"label"`
+		Files  []string `json:"files,omitempty"`
+		Error  string   `json:"error,omitempty"`
+	}
+	items := make([]backupTargetEntry, 0, len(targets))
 	anyErr := false
 	for _, t := range targets {
 		script := backupScriptPaths[t]
 		out, runErr := s.execBackupScript(ctx, script, []string{"--list", tier}, "")
-		sb.WriteString(fmt.Sprintf("\n**%s** (`%s`)\n", backupTargetLabels[t], t))
+		sb.WriteString(fmt.Sprintf("\n**%s**\n", backupTargetLabels[t]))
 		if runErr != nil {
 			anyErr = true
-			sb.WriteString(fmt.Sprintf("```\nLỗi liệt kê: %s\n```\n", truncateRunes(runErr.Error(), 300)))
+			errStr := truncateRunes(runErr.Error(), 300)
+			sb.WriteString(fmt.Sprintf("```\nLỗi liệt kê: %s\n```\n", errStr))
+			items = append(items, backupTargetEntry{
+				Target: t,
+				Label:  backupTargetLabels[t],
+				Error:  errStr,
+			})
 			continue
 		}
 		lines := filterNonHeaderLines(out, 5)
+		items = append(items, backupTargetEntry{
+			Target: t,
+			Label:  backupTargetLabels[t],
+			Files:  lines,
+		})
 		if len(lines) == 0 {
 			sb.WriteString("_(trống)_\n")
 		} else {
@@ -169,7 +187,10 @@ func (s *Server) handleBackupList(w http.ResponseWriter, r *http.Request) {
 
 	writeJSONOK(w, map[string]any{
 		"ok":                    !anyErr,
+		"target":                target,
+		"tier":                  tier,
 		"backup_key_configured": hasKey,
+		"items":                 items,
 		"message":               truncateRunes(sb.String(), maxDiscordReplyRunes),
 	})
 }
@@ -219,7 +240,7 @@ func (s *Server) handleBackupSetKey(w http.ResponseWriter, r *http.Request) {
 	s.recordBackupAudit(r.Context(), "backup_key_updated", uid, "ok")
 	writeJSONOK(w, map[string]any{
 		"ok":      true,
-		"message": "Đã lưu khóa giải mã Age (AES-256-GCM) vào Vault thành công. Từ nay có thể dùng `/backup-restore` với OTP Gmail mà không cần dán lại khóa.",
+		"message": "Đã lưu khóa giải mã Age an toàn vào Vault. Từ nay bạn có thể khôi phục sao lưu bằng mã OTP Gmail mà không cần dán lại khóa.",
 	})
 }
 
@@ -289,7 +310,7 @@ func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request) {
 		ageKey, err = s.vault.GetBackupAgeKey()
 		if err != nil {
 			if errors.Is(err, vault.ErrVaultNotFound) {
-				writeJSONError(w, http.StatusBadRequest, "Chưa có khóa giải mã Age trong Vault. Hãy chạy `/backup-set-key` để lưu vào Vault hoặc dán `AGE-SECRET-KEY-1...` vào popup.")
+				writeJSONError(w, http.StatusBadRequest, "Chưa có khóa giải mã Age trong Vault. Hãy bấm nút Lưu khóa giải mã hoặc dán khóa Age trực tiếp vào biểu mẫu.")
 				return
 			}
 			writeJSONError(w, http.StatusInternalServerError, err.Error())

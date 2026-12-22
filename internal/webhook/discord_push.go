@@ -22,7 +22,74 @@ const (
 	embedColorIndigo     = 0x5865F2
 	embedColorPurple     = 0x8B5CF6
 	maxEmbedPreviewRunes = 120
+
+	discordComponentTypeActionRow = 1
+	discordComponentTypeButton    = 2
+
+	discordButtonPrimary   = 1
+	discordButtonSecondary = 2
+	discordButtonSuccess   = 3
+	discordButtonDanger    = 4
+	discordButtonLink      = 5
 )
+
+// DiscordButton represents a clickable Discord button inside an ActionRow.
+type DiscordButton struct {
+	Type     int    `json:"type"`
+	Style    int    `json:"style"`
+	Label    string `json:"label"`
+	CustomID string `json:"custom_id,omitempty"`
+	URL      string `json:"url,omitempty"`
+}
+
+// DiscordActionRow represents a row of up to 5 Discord message components.
+type DiscordActionRow struct {
+	Type       int             `json:"type"`
+	Components []DiscordButton `json:"components"`
+}
+
+func makeCustomButton(label, customID string, style int) DiscordButton {
+	return DiscordButton{
+		Type:     discordComponentTypeButton,
+		Style:    style,
+		Label:    textutil.TruncateUTF8(strings.TrimSpace(label), 80),
+		CustomID: strings.TrimSpace(customID),
+	}
+}
+
+func makeLinkButton(label, rawURL string) DiscordButton {
+	return DiscordButton{
+		Type:  discordComponentTypeButton,
+		Style: discordButtonLink,
+		Label: textutil.TruncateUTF8(strings.TrimSpace(label), 80),
+		URL:   strings.TrimSpace(rawURL),
+	}
+}
+
+func makeActionRow(buttons ...DiscordButton) DiscordActionRow {
+	var clean []DiscordButton
+	for _, b := range buttons {
+		if b.Label == "" {
+			continue
+		}
+		if b.Style == discordButtonLink {
+			if b.URL == "" {
+				continue
+			}
+			b.CustomID = ""
+		} else if b.CustomID == "" {
+			continue
+		}
+		clean = append(clean, b)
+		if len(clean) >= 5 {
+			break
+		}
+	}
+	return DiscordActionRow{
+		Type:       discordComponentTypeActionRow,
+		Components: clean,
+	}
+}
 
 var mdLinkRegex = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
 
@@ -48,6 +115,7 @@ type DiscordEmbed struct {
 	Fields              []DiscordEmbedField `json:"fields,omitempty"`
 	Footer              *DiscordEmbedFooter `json:"footer,omitempty"`
 	NotificationPreview string              `json:"-"`
+	Components          []DiscordActionRow  `json:"-"`
 }
 
 // DiscordAllowedMentions explicitly whitelists which users/roles trigger unread badge notifications.
@@ -141,6 +209,9 @@ func (d *DiscordNotifier) SendEmbedToChannel(ctx context.Context, targetChannelI
 	body := map[string]any{
 		"embeds": []DiscordEmbed{norm},
 	}
+	if rows := filterDiscordComponents(embed.Components, d.botToken != ""); len(rows) > 0 {
+		body["components"] = rows
+	}
 	if id := strings.TrimSpace(d.ownerUserID); id != "" {
 		allowed := &DiscordAllowedMentions{
 			Parse: []string{},
@@ -209,6 +280,40 @@ func cleanNotificationPreview(raw string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return strings.TrimRight(string(runes[:maxRunes-1]), " ") + "…"
+}
+
+func filterDiscordComponents(rows []DiscordActionRow, allowCustomButtons bool) []DiscordActionRow {
+	if len(rows) == 0 {
+		return nil
+	}
+	var out []DiscordActionRow
+	for _, r := range rows {
+		var kept []DiscordButton
+		for _, btn := range r.Components {
+			if btn.Label == "" {
+				continue
+			}
+			if btn.Style == discordButtonLink {
+				if btn.URL != "" {
+					kept = append(kept, btn)
+				}
+				continue
+			}
+			if allowCustomButtons && btn.CustomID != "" {
+				kept = append(kept, btn)
+			}
+		}
+		if len(kept) > 0 {
+			out = append(out, DiscordActionRow{
+				Type:       discordComponentTypeActionRow,
+				Components: kept,
+			})
+		}
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
 }
 
 func sanitizeEmbed(e DiscordEmbed) DiscordEmbed {

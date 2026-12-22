@@ -786,13 +786,20 @@ func (lp *LinkPortal) notifyGoogleConnected(ctx context.Context, channelID strin
 	}
 	embed := DiscordEmbed{
 		Title:       "✅ Đã kết nối Google OAuth 2.0",
-		Description: fmt.Sprintf("Tài khoản **`%s`** đã sẵn sàng cho **Gmail**, **Google Calendar**, **YouTube** và **OTP Vault**.\n-# %s", res.Email, note),
+		Description: fmt.Sprintf("Tài khoản **%s** đã sẵn sàng cho **Gmail**, **Lịch Google**, **YouTube** và **OTP Vault**.\n-# %s", res.Email, note),
 		Color:       embedColorGreen,
 		Fields: []DiscordEmbedField{
-			{Name: "Quyền", Value: "Gmail · Calendar · YouTube · Email", Inline: false},
+			{Name: "Quyền đã cấp", Value: "Gmail · Lịch Google · YouTube · Email", Inline: false},
 		},
 		Footer:              &DiscordEmbedFooter{Text: "Cổng Google OAuth · FXZ harness"},
 		NotificationPreview: fmt.Sprintf("✅ Đã kết nối Google (%s) · Gmail, Calendar & YouTube", res.Email),
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeCustomButton("Theo dõi YouTube", "ui:go:yt-watch", discordButtonPrimary),
+				makeCustomButton("Nguồn đang theo dõi", "ui:go:yt-list", discordButtonSecondary),
+				makeCustomButton("Mở Bảng điều khiển", "ui:go:fxz", discordButtonSecondary),
+			),
+		},
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -7,16 +7,16 @@
 ```markdown
 ### 📌 Công việc Jira (<N> mục)
 
-- **ELMS-881** · `In Progress` · `High`
-  `[S4-NFC-MOBILE-STU] ...`
+- **<Tiêu đề công việc>** · Đang thực hiện · Ưu tiên cao
+  -# <Tên dự án / hạn chót nếu có>
 ```
 
 ## Mẫu 4: `/lark`
 ```markdown
-### 📅 Lịch học Lark Base (`Học kỳ IV`)
+### 📅 Lịch học (`Học kỳ IV`)
 
-- **2026-12-05 (07:00–10:00)** — **IT201-K24**
-  -# Phòng 2E32 · CS Thủ Đức
+- **<Ngày> (<Giờ học>)** — **<Tên môn học>**
+  -# Phòng <Phòng> · <Cơ sở>
 ```
 *(Trống -> `Hôm nay không có lịch học.`)*
 
@@ -24,14 +24,14 @@
 Danh sách theo dõi:
 ```markdown
 ### 🔀 Theo dõi GitHub
-- `TranDucAnh3103/fxz-harness` — Hôm nay: -
--# Giới hạn <limit> lượt/PR/ngày
+- **<Tên kho mã nguồn>** — Hôm nay: <số lượt hoặc chưa có>
+-# Giới hạn <limit> lượt thông báo mỗi ngày
 ```
 Chi tiết `/pr-review`:
 ```markdown
-### 🔀 PR #<N> · `<owner/repo>`
+### 🔀 <Tiêu đề Pull Request>
 
-**<title>** (`<state>`)
--# <author> · `<head> → <base>` · <changed_files> tệp (`+<additions>` / `-<deletions>`)
+**Trạng thái:** <Đang mở / Đã gộp / Đã đóng> · **Kho:** <Tên kho>
+-# <Tác giả> · <Nhánh nguồn> → <Nhánh đích> · <changed_files> tệp (+<additions> / -<deletions>)
 <url>
 ```

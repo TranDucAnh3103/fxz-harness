@@ -264,10 +264,12 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 						"account":       alias,
 						"related_notes": relatedItems,
 						"proposed": map[string]any{
-							"account": alias,
-							"title":   in.Title,
-							"content": in.Content,
-							"tags":    in.Tags,
+							"account":   alias,
+							"title":     in.Title,
+							"content":   in.Content,
+							"tags":      in.Tags,
+							"folder_id": in.FolderID,
+							"color":     in.Color,
 						},
 						"message": "Đã tìm thấy ghi chú liên quan trong MemoStack. Cần người dùng chọn Sửa ghi chú cũ hay Tạo mới.",
 					})

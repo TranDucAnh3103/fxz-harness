@@ -172,6 +172,13 @@ func buildYouTubeSyncEmbed(items []mcpeco.SyncResult) DiscordEmbed {
 		Description:         strings.TrimSpace(desc.String()),
 		Color:               embedColorPurple,
 		NotificationPreview: preview,
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeLinkButton("Mở WaveLink", mcpeco.WaveLinkFrontendURL),
+				makeCustomButton("Đồng bộ lại", "ui:go:yt-sync", discordButtonPrimary),
+				makeCustomButton("Quản lý nguồn theo dõi", "ui:go:yt-list", discordButtonSecondary),
+			),
+		},
 	}
 }
 

@@ -212,8 +212,15 @@ func buildQuotaAlertEmbed(alerts []mcpeco.QuotaStatusItem, loc *time.Location) D
 		Title:               title,
 		Description:         strings.TrimSpace(desc.String()),
 		Color:               color,
-		Footer:              &DiscordEmbedFooter{Text: "Gõ /quota để xem toàn bộ tài khoản"},
+		Footer:              &DiscordEmbedFooter{Text: "Bấm nút bên dưới để xem chi tiết toàn bộ tài khoản"},
 		NotificationPreview: preview,
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeCustomButton("Xem toàn bộ hạn mức", "ui:go:quota", discordButtonPrimary),
+				makeCustomButton("Thêm tài khoản AI", "ui:go:router-oauth", discordButtonSecondary),
+				makeLinkButton("Mở bảng 9Router", mcpeco.NineRouterPublicURL),
+			),
+		},
 	}
 }
 

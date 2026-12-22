@@ -205,7 +205,7 @@ func (s *Server) startYouTubeConnect(guildID, channelID string) (string, error) 
 		auth.ClientID, auth.ClientSecret, _, _, _ = loadDefaultGoogleClientJSON()
 	}
 	if auth.ClientID == "" || auth.ClientSecret == "" {
-		return "", fmt.Errorf("hãy cấu hình OAuth client bằng /google-connect trước")
+		return "", fmt.Errorf("hãy kết nối tài khoản Google trước khi thêm kênh YouTube")
 	}
 	_, portalURL, _, _, err := s.linkPortal.createGoogleOAuthSession(auth.ClientID, guildID, channelID, "", false, true, &auth)
 	return portalURL, err
@@ -214,7 +214,7 @@ func (s *Server) startYouTubeConnect(guildID, channelID string) (string, error) 
 func (lp *LinkPortal) renderYouTubeConnect(w http.ResponseWriter, entry *pendingGoogleOAuth) {
 	if entry.Completed {
 		renderGooglePortalHTML(w, http.StatusOK, "Đã liên kết YouTube", fmt.Sprintf(
-			"<p>Kênh <strong>%s</strong> đã sẵn sàng. Quay lại Discord và mở <code>/yt-watch</code> để chọn nguồn theo dõi.</p>", html.EscapeString(entry.Email)))
+			"<p>Kênh <strong>%s</strong> đã sẵn sàng. Bạn có thể quay lại Discord và mở mục <strong>Theo dõi YouTube</strong> để chọn nguồn theo dõi.</p>", html.EscapeString(entry.Email)))
 		return
 	}
 	manual := ""

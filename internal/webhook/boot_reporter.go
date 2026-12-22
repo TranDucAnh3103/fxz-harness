@@ -211,9 +211,9 @@ func (s *Server) reportBootSnapshot(ctx context.Context, bootChannelID string, s
 		return
 	}
 
-	statusLine := "Toàn bộ dịch vụ và Docker đã sẵn sàng."
+	statusLine := "Toàn bộ dịch vụ và ứng dụng Docker đã sẵn sàng."
 	if len(snap.DownList) > 0 {
-		statusLine = fmt.Sprintf("Cần kiểm tra (%d mục chưa sẵn sàng sau %ds chờ): %s (dùng /np-unlock để điều khiển từ xa).", len(snap.DownList), int(bootWaitMax.Seconds()), errSummary)
+		statusLine = fmt.Sprintf("Cần kiểm tra (%d mục chưa sẵn sàng sau %ds chờ): %s.", len(snap.DownList), int(bootWaitMax.Seconds()), errSummary)
 	}
 
 	nowStr := time.Now().In(loc).Format("2006-01-02 15:04:05 ICT")
@@ -361,12 +361,24 @@ func buildBootReportEmbed(
 		preview = fmt.Sprintf("⚠️ Homeserver khởi động lại (#%d) · %d mục cần kiểm tra: %s%s", rowID, len(degraded), strings.Join(shown, ", "), extra)
 	}
 
+	actionBtns := []DiscordButton{
+		makeCustomButton("Kiểm tra máy chủ", "ui:go:check-server", discordButtonPrimary),
+		makeCustomButton("Khởi động dịch vụ", "ui:go:vps-start", discordButtonSecondary),
+	}
+	if len(degraded) > 0 {
+		actionBtns = append(actionBtns, makeCustomButton("Mở khóa Root", "ui:modal:np-unlock", discordButtonDanger))
+	}
+	if u := strings.TrimSpace(tunnels["nodepilot"]); u != "" {
+		actionBtns = append(actionBtns, makeLinkButton("Mở NodePilot", u))
+	}
+
 	return DiscordEmbed{
 		Title:               title,
 		Color:               color,
 		Fields:              fields,
 		Footer:              &DiscordEmbedFooter{Text: strings.TrimSpace(detectedAt)},
 		NotificationPreview: preview,
+		Components:          []DiscordActionRow{makeActionRow(actionBtns...)},
 	}
 }
 

@@ -177,7 +177,20 @@ func (lp *LinkPortal) notifyRouterDone(channelID, msg string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = lp.server.notifier.SendToChannel(ctx, ch, "**9Router-Go** · "+msg)
+	embed := DiscordEmbed{
+		Title:               "✅ Đã kết nối nhà cung cấp AI",
+		Description:         msg,
+		Color:               embedColorGreen,
+		Footer:              &DiscordEmbedFooter{Text: "9Router-Go · FXZ harness"},
+		NotificationPreview: "✅ Đã kết nối nhà cung cấp AI trên 9Router-Go",
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeCustomButton("Xem hạn mức AI", "ui:go:quota", discordButtonPrimary),
+				makeLinkButton("Mở bảng 9Router", mcpeco.NineRouterPublicURL),
+			),
+		},
+	}
+	_ = lp.server.notifier.SendEmbedToChannel(ctx, ch, embed)
 }
 
 func (lp *LinkPortal) handleGetRouterOAuth(w http.ResponseWriter, r *http.Request) {
@@ -320,10 +333,16 @@ func (s *Server) handleVaultRouterOAuthStart(w http.ResponseWriter, r *http.Requ
 		)
 	}
 	writeJSONOK(w, map[string]any{
-		"ok":         true,
-		"session_id": sid,
-		"oauth":      info,
-		"message":    msg,
+		"ok":             true,
+		"session_id":     sid,
+		"provider":       info.Provider,
+		"provider_label": mcpeco.FormatProviderLabel(info.Provider),
+		"flow_type":      info.FlowType,
+		"auth_url":       info.AuthURL,
+		"portal_url":     portalURL,
+		"user_code":      info.UserCode,
+		"oauth":          info,
+		"message":        msg,
 	})
 }
 
@@ -372,10 +391,11 @@ func (s *Server) handleVaultRouterOAuthFinish(w http.ResponseWriter, r *http.Req
 		s.linkPortal.markRouterOAuthDone(entry.SessionID, "Đã hoàn tất kết nối "+provider)
 	}
 	writeJSONOK(w, map[string]any{
-		"ok":       true,
-		"provider": provider,
-		"result":   res,
-		"message":  fmt.Sprintf("Đã thêm nhà cung cấp **`%s`** vào 9Router-Go thành công! Dùng `/quota` để xem ngay.", provider),
+		"ok":             true,
+		"provider":       provider,
+		"provider_label": mcpeco.FormatProviderLabel(provider),
+		"result":         res,
+		"message":        fmt.Sprintf("Đã thêm tài khoản **%s** vào 9Router-Go thành công.", mcpeco.FormatProviderLabel(provider)),
 	})
 }
 

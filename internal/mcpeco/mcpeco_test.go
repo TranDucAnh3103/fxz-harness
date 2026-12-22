@@ -163,7 +163,7 @@ func TestMemoClientUpdateAndFindRelatedNotes(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&putBody)
 			_, _ = w.Write([]byte(`{"data":{"_id":"note123","title":"UI/UX 3 icon trang chủ","content":"Thùng rác màu đỏ","updatedAt":"2026-12-08T00:10:00Z"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/ai/search":
-			_, _ = w.Write([]byte(`{"data":[{"_id":"note123","title":"Icon xóa, ẩn, chỉnh sửa trang chủ","content":"Hiển thị 3 icon cho card","updatedAt":"2026-12-07T23:50:00Z"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"_id":"note123","title":"Icon xóa, ẩn, chỉnh sửa trang chủ","content":"Hiển thị 3 icon cho card","updatedAt":"2026-12-07T23:50:00Z"},{"_id":"algebra","title":"Đề thi Đại số – Mã 101 (BAS1201_TX)","content":"Học viện Công nghệ Bưu chính Viễn thông. Đề thi kết thúc học phần."}]}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/notes"):
 			_, _ = w.Write([]byte(`{"data":[{"_id":"note123","title":"Icon xóa, ẩn, chỉnh sửa trang chủ","content":"Hiển thị 3 icon cho card","updatedAt":"2026-12-07T23:50:00Z"},{"_id":"note999","title":"Lịch học AI Driven","content":"Phòng C105 12:10","updatedAt":"2026-12-07T12:00:00Z"}]}`))
 		default:
@@ -208,6 +208,11 @@ func TestMemoClientUpdateAndFindRelatedNotes(t *testing.T) {
 	}
 	if len(unrelated) != 0 {
 		t.Fatalf("expected no related notes for unrelated topic, got %+v", unrelated)
+	}
+
+	unrelated, _, err = client.FindRelatedNotes(context.Background(), "main", "Đề thi và đáp án Kỹ thuật số – Đề số 4", "Học viện Công nghệ Bưu chính Viễn thông. Đề thi kết thúc học phần. Bảng chân trị.", 3)
+	if err != nil || len(unrelated) != 0 {
+		t.Fatalf("exam for another subject should not block note creation, got %+v, err=%v", unrelated, err)
 	}
 }
 
