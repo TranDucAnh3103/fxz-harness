@@ -22,6 +22,7 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/vault/pin/lock", s.withInternalAuth(s.handleVaultPinLock))
 	mux.HandleFunc("POST /internal/vault/memo/connect", s.withInternalAuth(s.handleVaultMemoConnect))
 	mux.HandleFunc("POST /internal/vault/wavelink/connect", s.withInternalAuth(s.handleVaultWaveLinkConnect))
+	mux.HandleFunc("POST /internal/youtube/watch", s.withInternalAuth(s.handleYouTubeWatch))
 	mux.HandleFunc("POST /internal/youtube/sync", s.withInternalAuth(s.handleInternalYouTubeSync))
 	mux.HandleFunc("POST /internal/vault/router/oauth-start", s.withInternalAuth(s.handleVaultRouterOAuthStart))
 	mux.HandleFunc("POST /internal/vault/router/oauth-finish", s.withInternalAuth(s.handleVaultRouterOAuthFinish))
@@ -311,6 +312,7 @@ func (s *Server) handleInternalYouTubeSync(w http.ResponseWriter, r *http.Reques
 		"failed_count":             report.FailedCount,
 		"pending_remaining":        report.PendingRemaining,
 		"reconciled_with_wavelink": report.ReconciledWithWaveLink,
+		"coverage_warnings":        report.CoverageWarnings,
 		"playlist_errors":          report.PlaylistErrors,
 		"results":                  report.Results,
 	})

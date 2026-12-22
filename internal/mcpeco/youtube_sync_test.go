@@ -154,6 +154,10 @@ func TestSyncYouTubePlaylistsDetailed_PaginationAndMiddleVideoReconciliation(t *
 
 	yt := NewYouTubeClient(v)
 	wl := NewWaveLinkClient(v)
+	preview, err := scanWatched(ctx, st, yt, nil, "", 10, true, true)
+	if err != nil || preview.TotalPlaylistItems != 22 || len(preview.Counts) != 1 || preview.NewVideosAssigned != 0 || preview.ImportedCount != 0 {
+		t.Fatalf("read-only count: %+v %v", preview, err)
+	}
 	report, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, "", 10)
 	if err != nil {
 		t.Fatalf("SyncYouTubePlaylistsDetailed failed: %v", err)

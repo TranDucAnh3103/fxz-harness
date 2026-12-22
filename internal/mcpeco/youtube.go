@@ -27,6 +27,8 @@ var (
 
 // PlaylistFetchResult summarizes fetched items and source diagnostics for a YouTube playlist.
 type PlaylistFetchResult struct {
+	Expected           *int
+	Rows               int
 	Title              string             `json:"title"`
 	Items              []YouTubeVideoItem `json:"items"`
 	Source             string             `json:"source"` // "oauth" | "atom_feed"
@@ -355,15 +357,9 @@ func (c *YouTubeClient) FetchPlaylistItems(ctx context.Context, playlistID strin
 	return res.Title, res.Items, nil
 }
 
-// FetchPlaylistItemsDetailed fetches paginated playlist items (up to limit, default 500) via OAuth Data API v3
+// FetchPlaylistItemsDetailed fetches paginated playlist items (nonpositive limit follows all pages) via OAuth Data API v3
 // with explicit Atom feed fallback diagnostics when OAuth fails or is unconfigured.
 func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlistID string, limit int) (PlaylistFetchResult, error) {
-	if limit <= 0 {
-		limit = 500
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
 	var oauthErr string
 	if c.vault != nil || c.account != nil {
 		for attempt := 0; attempt < 2; attempt++ {
@@ -375,11 +371,36 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 			if !configured || tok == "" {
 				break
 			}
-			items, skipped, truncated, apiErr := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit)
+			rows := 0
+			items, skipped, truncated, apiErr := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit, &rows, false)
 			if apiErr == nil {
+				expected := c.playlistCount(ctx, tok, playlistID)
+				source := "oauth"
+				if playlistID == "LL" && expected != nil && len(items) < *expected && limit <= 0 {
+					var n int
+					if liked, missing, cut, err := c.fetchPlaylistItemsOAuth(ctx, tok, playlistID, limit, &n, true); err == nil {
+						merged := mergeLikes(items, liked)
+						if len(merged) > len(items) {
+							source = "oauth+myRating"
+							if len(merged) == len(liked) {
+								source = "oauth_myRating"
+								skipped, truncated, rows = missing, cut, n
+							} else {
+								rows = len(merged)
+								skipped = 0
+								truncated = truncated || cut
+							}
+							items = merged
+						}
+					}
+				}
+				if playlistID == "LL" && expected != nil && len(items) != *expected {
+					truncated = true
+				}
 				return PlaylistFetchResult{
+					Expected: expected, Rows: rows,
 					Items:              items,
-					Source:             "oauth",
+					Source:             source,
 					SkippedUnavailable: skipped,
 					Truncated:          truncated,
 				}, nil
@@ -424,7 +445,7 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 		return PlaylistFetchResult{}, err
 	}
 	truncated := false
-	if len(items) > limit {
+	if limit > 0 && len(items) > limit {
 		items = items[:limit]
 		truncated = true
 	}
@@ -439,21 +460,24 @@ func (c *YouTubeClient) FetchPlaylistItemsDetailed(ctx context.Context, playlist
 
 var errYouTubeUnauthorized = errors.New("youtube oauth unauthorized")
 
-func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken, playlistID string, limit int) ([]YouTubeVideoItem, int, bool, error) {
-	const maxPages = 20
-	out := make([]YouTubeVideoItem, 0, min(limit, 50))
+func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken, playlistID string, limit int, rows *int, ratings bool) ([]YouTubeVideoItem, int, bool, error) {
+	tokens := make(map[string]bool)
+	out := make([]YouTubeVideoItem, 0, 50)
 	seen := make(map[string]bool)
 	pageToken := ""
 	skippedUnavailable := 0
 	truncated := false
 
-	for page := 0; page < maxPages && len(out) < limit; page++ {
+	for limit <= 0 || len(out) < limit {
 		pageSize := 50
-		if rem := limit - len(out); rem < pageSize {
+		if rem := limit - len(out); limit > 0 && rem < pageSize {
 			pageSize = rem
 		}
 		u := fmt.Sprintf("%s/playlistItems?part=snippet,contentDetails&playlistId=%s&maxResults=%d",
 			youtubeAPIBaseURL, url.QueryEscape(strings.TrimSpace(playlistID)), pageSize)
+		if ratings {
+			u = fmt.Sprintf("%s/videos?part=snippet&myRating=like&maxResults=%d", youtubeAPIBaseURL, pageSize)
+		}
 		if pageToken != "" {
 			u += "&pageToken=" + url.QueryEscape(pageToken)
 		}
@@ -477,6 +501,7 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 		var payload struct {
 			NextPageToken string `json:"nextPageToken"`
 			Items         []struct {
+				ID      string
 				Snippet struct {
 					Title                  string `json:"title"`
 					PublishedAt            string `json:"publishedAt"`
@@ -495,7 +520,11 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 			return nil, skippedUnavailable, false, err
 		}
 		for _, it := range payload.Items {
+			*rows++
 			vid := strings.TrimSpace(it.ContentDetails.VideoID)
+			if ratings {
+				vid = it.ID
+			}
 			if vid == "" {
 				vid = strings.TrimSpace(it.Snippet.ResourceID.VideoID)
 			}
@@ -518,7 +547,7 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 				PublishedAt:  it.Snippet.PublishedAt,
 				URL:          "https://www.youtube.com/watch?v=" + vid,
 			})
-			if len(out) >= limit {
+			if limit > 0 && len(out) >= limit {
 				break
 			}
 		}
@@ -527,8 +556,12 @@ func (c *YouTubeClient) fetchPlaylistItemsOAuth(ctx context.Context, accessToken
 			break
 		}
 		pageToken = payload.NextPageToken
+		if tokens[pageToken] {
+			return out, skippedUnavailable, true, nil
+		}
+		tokens[pageToken] = true
 	}
-	if pageToken != "" && len(out) >= limit {
+	if pageToken != "" {
 		truncated = true
 	}
 	return out, skippedUnavailable, truncated, nil
@@ -564,4 +597,33 @@ func ParseYouTubeAtomFeed(raw []byte) (string, []YouTubeVideoItem, error) {
 		})
 	}
 	return strings.TrimSpace(feed.Title), items, nil
+}
+
+func (c *YouTubeClient) playlistCount(ctx context.Context, tok, id string) *int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeAPIBaseURL+"/playlists?part=contentDetails&id="+url.QueryEscape(id), nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var p struct {
+		Items []struct{ ContentDetails struct{ ItemCount *int } }
+	}
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&p) != nil || len(p.Items) != 1 {
+		return nil
+	}
+	return p.Items[0].ContentDetails.ItemCount
+}
+func (r PlaylistFetchResult) coverageWarning() string {
+	if r.Expected != nil && *r.Expected != r.Rows {
+		return fmt.Sprintf("YouTube trả %d/%d mục, %d video duy nhất khả dụng. Chưa xác nhận quét đủ, không kết luận đã đồng bộ hết.", r.Rows, *r.Expected, len(r.Items))
+	}
+	if r.Truncated || r.Expected == nil {
+		return fmt.Sprintf("Đọc %d video, chưa xác minh đủ danh sách YouTube.", len(r.Items))
+	}
+	return ""
 }

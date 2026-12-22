@@ -514,10 +514,13 @@ func (c *WaveLinkClient) ListAllYouTubeVideoIDs(ctx context.Context) (map[string
 			}
 		}
 	}
+	if items == nil {
+		return nil, fmt.Errorf("unrecognized WaveLink catalog")
+	}
 	for _, it := range items {
 		m, ok := it.(map[string]any)
 		if !ok {
-			continue
+			return nil, fmt.Errorf("invalid WaveLink catalog entry")
 		}
 		vid, _ := m["youtubeVideoId"].(string)
 		if strings.TrimSpace(vid) == "" {

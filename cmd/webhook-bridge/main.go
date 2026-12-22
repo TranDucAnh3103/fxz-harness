@@ -100,8 +100,12 @@ func main() {
 	pollSec := parseIntervalSec("PR_POLL_INTERVAL_SEC", 180, 30)
 	whSrv.StartPRWatcher(workerCtx, time.Duration(pollSec)*time.Second)
 
-	ytPollSec := parseIntervalSec("YT_POLL_INTERVAL_SEC", 300, 60)
-	whSrv.StartYouTubeWatcher(workerCtx, time.Duration(ytPollSec)*time.Second, os.Getenv("DISCORD_WAVELINK_CHANNEL_ID"))
+	if strings.TrimSpace(os.Getenv("YT_POLL_INTERVAL_SEC")) != "0" {
+		ytPollSec := parseIntervalSec("YT_POLL_INTERVAL_SEC", 300, 60)
+		whSrv.StartYouTubeWatcher(workerCtx, time.Duration(ytPollSec)*time.Second, os.Getenv("DISCORD_WAVELINK_CHANNEL_ID"))
+	} else {
+		logger.Info("YouTube watcher disabled")
+	}
 
 	quotaPollSec := parseIntervalSec("QUOTA_POLL_INTERVAL_SEC", 300, 60)
 	whSrv.StartQuotaWatcher(
