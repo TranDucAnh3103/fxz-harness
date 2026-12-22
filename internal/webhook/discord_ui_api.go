@@ -66,6 +66,11 @@ func uiConfigEnv(key string) string {
 		collectServers(doc)
 		if toolsMap, ok := doc["tools"].(map[string]any); ok {
 			collectServers(toolsMap)
+			if mcpMap, ok := toolsMap["mcp"].(map[string]any); ok {
+				if servers, ok := mcpMap["servers"].(map[string]any); ok {
+					collectServers(map[string]any{"mcpServers": servers})
+				}
+			}
 		}
 	})
 	return picoclawMCPEnv[key]

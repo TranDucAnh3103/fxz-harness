@@ -187,25 +187,41 @@ func TestDiscordUIActionAPI_StoreAndFallbacks(t *testing.T) {
 }
 
 func TestUIConfigEnvFallsBackToPicoclawConfigJSON(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), "picoclaw-config.json")
-	raw := `{"tools":{"mcpServers":{"fxz":{"env":{"JIRA_BASE_URL":"https://jira.local","LARK_APP_ID":"cli_test"}}}}}`
-	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "tools.mcp.servers",
+			raw:  `{"tools":{"mcp":{"servers":{"fxz":{"env":{"JIRA_BASE_URL":"https://jira.local","LARK_APP_ID":"cli_test"}}}}}}`,
+		},
+		{
+			name: "tools.mcpServers",
+			raw:  `{"tools":{"mcpServers":{"fxz":{"env":{"JIRA_BASE_URL":"https://jira.local","LARK_APP_ID":"cli_test"}}}}}`,
+		},
 	}
-	t.Setenv("PICOCLAW_CONFIG", cfgPath)
-	t.Setenv("JIRA_BASE_URL", "")
-	t.Setenv("LARK_APP_ID", "")
-	picoclawMCPEnvOnce = sync.Once{}
-	picoclawMCPEnv = nil
-	t.Cleanup(func() {
-		picoclawMCPEnvOnce = sync.Once{}
-		picoclawMCPEnv = nil
-	})
-	if got := uiConfigEnv("JIRA_BASE_URL"); got != "https://jira.local" {
-		t.Fatalf("uiConfigEnv(JIRA_BASE_URL) = %q, want https://jira.local", got)
-	}
-	if got := uiConfigEnv("LARK_APP_ID"); got != "cli_test" {
-		t.Fatalf("uiConfigEnv(LARK_APP_ID) = %q, want cli_test", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "picoclaw-config.json")
+			if err := os.WriteFile(cfgPath, []byte(tc.raw), 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			t.Setenv("PICOCLAW_CONFIG", cfgPath)
+			t.Setenv("JIRA_BASE_URL", "")
+			t.Setenv("LARK_APP_ID", "")
+			picoclawMCPEnvOnce = sync.Once{}
+			picoclawMCPEnv = nil
+			t.Cleanup(func() {
+				picoclawMCPEnvOnce = sync.Once{}
+				picoclawMCPEnv = nil
+			})
+			if got := uiConfigEnv("JIRA_BASE_URL"); got != "https://jira.local" {
+				t.Fatalf("uiConfigEnv(JIRA_BASE_URL) = %q, want https://jira.local", got)
+			}
+			if got := uiConfigEnv("LARK_APP_ID"); got != "cli_test" {
+				t.Fatalf("uiConfigEnv(LARK_APP_ID) = %q, want cli_test", got)
+			}
+		})
 	}
 }
 
