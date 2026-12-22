@@ -56,6 +56,9 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 	if err != nil {
 		s.logger.Warn("youtube watcher poll failed", "error", err, "partial_results", len(report.Results))
 	}
+	if len(report.CoverageWarnings) > 0 {
+		s.logger.Warn("youtube playlist coverage", "warnings", report.CoverageWarnings)
+	}
 	if len(report.PlaylistErrors) > 0 {
 		s.logger.Warn("youtube watcher playlist fetch errors", "errors", report.PlaylistErrors)
 	}
@@ -169,6 +172,13 @@ func buildYouTubeSyncEmbed(items []mcpeco.SyncResult) DiscordEmbed {
 		Description:         strings.TrimSpace(desc.String()),
 		Color:               embedColorPurple,
 		NotificationPreview: preview,
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeLinkButton("Mở WaveLink", mcpeco.WaveLinkFrontendURL),
+				makeCustomButton("Đồng bộ lại", "ui:go:yt-sync", discordButtonPrimary),
+				makeCustomButton("Quản lý nguồn theo dõi", "ui:go:yt-list", discordButtonSecondary),
+			),
+		},
 	}
 }
 

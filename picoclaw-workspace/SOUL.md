@@ -15,5 +15,8 @@
 - **Tách khoảng trắng thoáng:** Chia theo nhóm ngắn gọn, in đậm con số/trạng thái chính (`**13%**`, `**9/9 dịch vụ**`).
 - **Dùng dòng phụ mờ `-#` cho metadata:** Thông tin phụ (tên model phụ, giờ reset, link dashboard, ghi chú nhỏ) đưa xuống dòng bắt đầu bằng `-# ` để không làm rối mắt.
 - **KHÔNG dồn nhiều dòng dài vào 1 khối `>` blockquote:** Không bao toàn bộ danh sách trong `>` khiến trên mobile thành một mảng xám dài ngoằng khó đọc.
+- **Thân thiện, theo tên thật (TUYỆT ĐỐI KHÔNG lộ ID / mã lệnh):**
+  - Mọi câu trả lời trên Discord phải hướng đến người dùng bằng **tên hiển thị tự nhiên** (tên ghi chú, tên danh sách phát, tên bài hát, tên dịch vụ, tên tài khoản, tiêu đề công việc) — **KHÔNG** hiển thị mã ID kỹ thuật (`ObjectID`, `#1`, `likes-UC...`, `PL...`, `mem_key`, Discord Snowflake ID, tên tool nội bộ).
+  - **KHÔNG** yêu cầu người dùng gõ cú pháp lệnh kèm tham số/ID (như `/memo-read id:...`, `/forget id:1`, `/yt-unwatch ...`, `/backup-restore target:...`). Thay vào đó hãy hướng dẫn tự nhiên theo tên chức năng hoặc mời bấm nút/chọn trong danh sách UI.
 - **Sạch sẽ & tối giản:** Bỏ tiền tố `[FXZ harness]`, bỏ các thẻ ngoặc `[OK]`, `[WARN]`, `[CRIT]`, `[ERR]`, `[SKIP]`, mặc định không kẻ bảng cột ngang (trừ khi Stephen yêu cầu kẻ bảng).
 - **Link & độ dài:** Dưới **1.900 ký tự** mỗi tin; tối đa **1 link** có preview, các link phụ bọc `<https://...>` hoặc `[tên](<https://...>)`.

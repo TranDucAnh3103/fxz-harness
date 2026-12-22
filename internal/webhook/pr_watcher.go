@@ -242,6 +242,11 @@ func buildPRNotificationEmbed(
 	if a := strings.TrimSpace(author); a != "" {
 		preview += " · " + a
 	}
+	var prBtns []DiscordButton
+	if strings.TrimSpace(url) != "" {
+		prBtns = append(prBtns, makeLinkButton("Mở trên GitHub", strings.TrimSpace(url)))
+	}
+	prBtns = append(prBtns, makeCustomButton("Danh sách theo dõi", "ui:go:list-watch", discordButtonSecondary))
 	return DiscordEmbed{
 		Title:               titleStr,
 		URL:                 strings.TrimSpace(url),
@@ -250,6 +255,7 @@ func buildPRNotificationEmbed(
 		Fields:              fields,
 		Footer:              footer,
 		NotificationPreview: preview,
+		Components:          []DiscordActionRow{makeActionRow(prBtns...)},
 	}
 }
 

@@ -129,6 +129,12 @@ func buildHealthRecoveryEmbed(v gitsys.SystemVitals) DiscordEmbed {
 		Color:               embedColorGreen,
 		Fields:              healthVitalsFields(v),
 		NotificationPreview: fmt.Sprintf("✅ Hệ thống ổn định · %s (CPU %.0f%% · RAM %.0f%% · Disk %.0f%%)", v.Hostname, v.CPUUsedPct, ramPct, v.DiskUsedPct),
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeCustomButton("Kiểm tra máy chủ", "ui:go:check-server", discordButtonSecondary),
+				makeLinkButton("Mở NodePilot", "https://nodepilot.stephen.id.vn"),
+			),
+		},
 	}
 }
 
@@ -155,6 +161,14 @@ func buildHealthAlertEmbed(v gitsys.SystemVitals, issues []string) DiscordEmbed 
 		Color:               embedColorAmber,
 		Fields:              healthVitalsFields(v),
 		NotificationPreview: preview,
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeCustomButton("Kiểm tra máy chủ", "ui:go:check-server", discordButtonPrimary),
+				makeCustomButton("Xem dịch vụ", "ui:go:services", discordButtonSecondary),
+				makeCustomButton("Xem Docker", "ui:go:docker", discordButtonSecondary),
+				makeLinkButton("Mở NodePilot", "https://nodepilot.stephen.id.vn"),
+			),
+		},
 	}
 }
 func formatHealthVitalsLine(v gitsys.SystemVitals) string {

@@ -33,22 +33,25 @@ var googleUnifiedScopes = []string{
 }
 
 type pendingGoogleOAuth struct {
-	SessionID       string
-	State           string
-	RedirectURI     string
-	AuthURL         string
-	ForceConsentURL string
-	GuildID         string
-	ChannelID       string
-	ExistingEmail   string
-	AlreadyHealthy  bool
-	NeedsConsent    bool
-	Completed       bool
-	Email           string
-	RevokedOldCount int
-	ReusedExisting  bool
-	ResultMsg       string
-	ExpiresAt       time.Time
+	WatchChannel, LikeNonce string
+	YouTubeAuth             *vault.YouTubeOAuth
+	Exchanging              bool
+	SessionID               string
+	State                   string
+	RedirectURI             string
+	AuthURL                 string
+	ForceConsentURL         string
+	GuildID                 string
+	ChannelID               string
+	ExistingEmail           string
+	AlreadyHealthy          bool
+	NeedsConsent            bool
+	Completed               bool
+	Email                   string
+	RevokedOldCount         int
+	ReusedExisting          bool
+	ResultMsg               string
+	ExpiresAt               time.Time
 }
 
 type googleExchangeResult struct {
@@ -294,7 +297,7 @@ func revokeGoogleToken(ctx context.Context, hc *http.Client, token string) error
 	return nil
 }
 
-func (lp *LinkPortal) createGoogleOAuthSession(clientID, guildID, channelID, existingEmail string, alreadyHealthy, needsConsent bool) (entry *pendingGoogleOAuth, portalURL, loginURL, forceLoginURL string, err error) {
+func (lp *LinkPortal) createGoogleOAuthSession(clientID, guildID, channelID, existingEmail string, alreadyHealthy, needsConsent bool, youtubeAuth *vault.YouTubeOAuth) (entry *pendingGoogleOAuth, portalURL, loginURL, forceLoginURL string, err error) {
 	b1 := make([]byte, 16)
 	b2 := make([]byte, 16)
 	if _, err := rand.Read(b1); err != nil {
@@ -320,6 +323,19 @@ func (lp *LinkPortal) createGoogleOAuthSession(clientID, guildID, channelID, exi
 		ExpiresAt:       time.Now().Add(15 * time.Minute),
 	}
 
+	if youtubeAuth != nil {
+		sess.YouTubeAuth = youtubeAuth
+		u, err := url.Parse(sess.ForceConsentURL)
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		q := u.Query()
+		q.Set("scope", youtubeWatchScope)
+		q.Set("prompt", "select_account consent")
+		q.Del("include_granted_scopes")
+		u.RawQuery = q.Encode()
+		sess.AuthURL, sess.ForceConsentURL = u.String(), u.String()
+	}
 	lp.mu.Lock()
 	now := time.Now()
 	for k, v := range lp.googleOAuths {
@@ -394,6 +410,7 @@ func (lp *LinkPortal) registerGoogleOAuthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /oauth/google", lp.handleGetGoogleOAuthPortal)
 	mux.HandleFunc("GET /oauth/google/go", lp.handleGetGoogleOAuthGo)
 	mux.HandleFunc("GET /oauth/google/callback", lp.handleGetGoogleOAuthCallback)
+	mux.HandleFunc("POST /oauth/google/watch-like", lp.handleWatchLike)
 	mux.HandleFunc("POST /oauth/google/manual", lp.handlePostGoogleOAuthManual)
 	mux.HandleFunc("GET /oauth/google/status", lp.handleGetGoogleOAuthStatus)
 }
@@ -474,6 +491,10 @@ func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Requ
 		redir := resolveGoogleRedirectURIForClient(gwCfg.ClientID)
 		if sid := strings.TrimSpace(in.SessionID); sid != "" && s.linkPortal != nil {
 			if e, ok := s.linkPortal.lookupGoogleOAuthBySID(sid); ok {
+				if e.YouTubeAuth != nil {
+					writeJSONError(w, http.StatusBadRequest, "hoàn tất liên kết YouTube qua cổng đăng nhập")
+					return
+				}
 				sessEntry = e
 				if strings.TrimSpace(e.RedirectURI) != "" {
 					redir = e.RedirectURI
@@ -510,7 +531,7 @@ func (s *Server) handleVaultGoogleOAuthStart(w http.ResponseWriter, r *http.Requ
 
 	var sessionID, portalURL, loginURL, forceLoginURL, authURL, redirectURI string
 	if s.linkPortal != nil {
-		entry, pURL, lURL, fURL, sessErr := s.linkPortal.createGoogleOAuthSession(gwCfg.ClientID, in.GuildID, in.ChannelID, gwCfg.Email, alreadyHealthy, needsConsent)
+		entry, pURL, lURL, fURL, sessErr := s.linkPortal.createGoogleOAuthSession(gwCfg.ClientID, in.GuildID, in.ChannelID, gwCfg.Email, alreadyHealthy, needsConsent, nil)
 		if sessErr != nil {
 			writeJSONError(w, http.StatusInternalServerError, "không thể tạo phiên đăng nhập Google: "+sessErr.Error())
 			return
@@ -604,18 +625,20 @@ func (s *Server) handleVaultGoogleOAuthFinish(w http.ResponseWriter, r *http.Req
 	})
 }
 
-func (s *Server) exchangeGoogleWorkspaceCode(ctx context.Context, clientID, clientSecret, redirectURI, rawCodeOrURL string) (googleExchangeResult, error) {
+type googleOAuthTokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	Scope        string `json:"scope"`
+}
+
+func exchangeGoogleOAuthCode(ctx context.Context, hc *http.Client, clientID, clientSecret, redirectURI, rawCodeOrURL string) (googleOAuthTokenResponse, error) {
 	code, err := mcpeco.ExtractOAuthCode(rawCodeOrURL)
 	if err != nil {
-		return googleExchangeResult{}, err
+		return googleOAuthTokenResponse{}, err
 	}
 	if strings.TrimSpace(redirectURI) == "" {
 		redirectURI = "http://localhost"
 	}
-
-	// Snapshot active refresh tokens and their owning client_id before exchanging.
-	oldEntries, _ := s.vault.ListActiveGoogleRefreshTokenEntries()
-	trimmedClientID := strings.TrimSpace(clientID)
 
 	form := url.Values{}
 	form.Set("code", code)
@@ -626,26 +649,34 @@ func (s *Server) exchangeGoogleWorkspaceCode(ctx context.Context, clientID, clie
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, googleOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return googleExchangeResult{}, err
+		return googleOAuthTokenResponse{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	hc := s.googleHTTPClient()
 	resp, err := hc.Do(req)
 	if err != nil {
-		return googleExchangeResult{}, err
+		return googleOAuthTokenResponse{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if resp.StatusCode >= 300 {
-		return googleExchangeResult{}, fmt.Errorf("google token exchange HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return googleOAuthTokenResponse{}, fmt.Errorf("google token exchange HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
-	var tokResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		Scope        string `json:"scope"`
-	}
+	var tokResp googleOAuthTokenResponse
 	if err := json.Unmarshal(raw, &tokResp); err != nil {
+		return googleOAuthTokenResponse{}, err
+	}
+	return tokResp, nil
+}
+
+func (s *Server) exchangeGoogleWorkspaceCode(ctx context.Context, clientID, clientSecret, redirectURI, rawCodeOrURL string) (googleExchangeResult, error) {
+	// Snapshot active refresh tokens and their owning client_id before exchanging.
+	oldEntries, _ := s.vault.ListActiveGoogleRefreshTokenEntries()
+	trimmedClientID := strings.TrimSpace(clientID)
+
+	hc := s.googleHTTPClient()
+	tokResp, err := exchangeGoogleOAuthCode(ctx, hc, clientID, clientSecret, redirectURI, rawCodeOrURL)
+	if err != nil {
 		return googleExchangeResult{}, err
 	}
 
@@ -755,13 +786,20 @@ func (lp *LinkPortal) notifyGoogleConnected(ctx context.Context, channelID strin
 	}
 	embed := DiscordEmbed{
 		Title:       "✅ Đã kết nối Google OAuth 2.0",
-		Description: fmt.Sprintf("Tài khoản **`%s`** đã sẵn sàng cho **Gmail**, **Google Calendar**, **YouTube** và **OTP Vault**.\n-# %s", res.Email, note),
+		Description: fmt.Sprintf("Tài khoản **%s** đã sẵn sàng cho **Gmail**, **Lịch Google**, **YouTube** và **OTP Vault**.\n-# %s", res.Email, note),
 		Color:       embedColorGreen,
 		Fields: []DiscordEmbedField{
-			{Name: "Quyền", Value: "Gmail · Calendar · YouTube · Email", Inline: false},
+			{Name: "Quyền đã cấp", Value: "Gmail · Lịch Google · YouTube · Email", Inline: false},
 		},
 		Footer:              &DiscordEmbedFooter{Text: "Cổng Google OAuth · FXZ harness"},
 		NotificationPreview: fmt.Sprintf("✅ Đã kết nối Google (%s) · Gmail, Calendar & YouTube", res.Email),
+		Components: []DiscordActionRow{
+			makeActionRow(
+				makeCustomButton("Theo dõi YouTube", "ui:go:yt-watch", discordButtonPrimary),
+				makeCustomButton("Nguồn đang theo dõi", "ui:go:yt-list", discordButtonSecondary),
+				makeCustomButton("Mở Bảng điều khiển", "ui:go:fxz", discordButtonSecondary),
+			),
+		},
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -788,6 +826,11 @@ func (lp *LinkPortal) handleGetGoogleOAuthPortal(w http.ResponseWriter, r *http.
 <div class="badge warn">Phiên không hợp lệ hoặc quá 15 phút</div>
 <p class="lead">Phiên đăng nhập Google này đã hết hạn hoặc không tồn tại.</p>
 <p>Vui lòng quay lại Discord và chạy lại <code>/google-connect</code> để nhận liên kết mới.</p>`)
+		return
+	}
+
+	if entry.YouTubeAuth != nil {
+		lp.renderYouTubeConnect(w, entry)
 		return
 	}
 
@@ -914,6 +957,11 @@ func (lp *LinkPortal) handleGetGoogleOAuthCallback(w http.ResponseWriter, r *htt
 		return
 	}
 
+	if entry.YouTubeAuth != nil {
+		lp.completeYouTubeConnect(w, r, entry, code)
+		return
+	}
+
 	gwCfg, err := lp.server.vault.GetGoogleWorkspaceOAuth()
 	if err != nil || gwCfg.ClientID == "" || gwCfg.ClientSecret == "" {
 		renderGooglePortalHTML(w, http.StatusInternalServerError, "Thiếu cấu hình OAuth Client",
@@ -948,6 +996,15 @@ func (lp *LinkPortal) handlePostGoogleOAuthManual(w http.ResponseWriter, r *http
 	if !ok {
 		renderGooglePortalHTML(w, http.StatusBadRequest, "Phiên đã hết hạn",
 			"<p>Phiên 15 phút đã hết hạn. Vui lòng chạy lại <code>/google-connect</code> trên Discord.</p>")
+		return
+	}
+	if entry.YouTubeAuth != nil {
+		callback, err := url.Parse(cbURL)
+		if err != nil || callback.Query().Get("state") != entry.State {
+			renderGooglePortalHTML(w, http.StatusBadRequest, "URL xác thực không hợp lệ", "<p>Hãy dán URL đầy đủ sau khi Google xác thực.</p>")
+			return
+		}
+		lp.completeYouTubeConnect(w, r, entry, callback.Query().Get("code"))
 		return
 	}
 	gwCfg, err := lp.server.vault.GetGoogleWorkspaceOAuth()

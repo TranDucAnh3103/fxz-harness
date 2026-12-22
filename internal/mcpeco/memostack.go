@@ -1084,7 +1084,6 @@ func (c *MemoClient) FindRelatedNotes(ctx context.Context, account, title, conte
 	}
 
 	candidates := make(map[string]MemoNote)
-	semanticIDs := make(map[string]bool)
 	var alias string
 	var lastErr error
 
@@ -1095,7 +1094,6 @@ func (c *MemoClient) FindRelatedNotes(ctx context.Context, account, title, conte
 		for _, n := range semNotes {
 			if n.ID != "" {
 				candidates[n.ID] = n
-				semanticIDs[n.ID] = true
 			}
 		}
 	} else {
@@ -1126,14 +1124,8 @@ func (c *MemoClient) FindRelatedNotes(ctx context.Context, account, title, conte
 		score float64
 	}
 	var scored []scoredNote
-	for id, cand := range candidates {
-		score, overlap := relatedNoteScore(title, content, cand)
-		if semanticIDs[id] && (overlap >= 1 || score >= 0.30) {
-			if score < 0.45 {
-				score = 0.45
-			}
-		}
-		if score >= 0.35 {
+	for _, cand := range candidates {
+		if score := relatedNoteScore(title, content, cand); score > 0 {
 			scored = append(scored, scoredNote{note: cand, score: score})
 		}
 	}
@@ -1196,52 +1188,30 @@ func countTokenOverlap(a, b map[string]bool) int {
 	return overlap
 }
 
-func relatedNoteScore(queryTitle, queryContent string, cand MemoNote) (float64, int) {
+func relatedNoteScore(queryTitle, queryContent string, cand MemoNote) float64 {
 	qt := strings.ToLower(strings.TrimSpace(queryTitle))
 	ct := strings.ToLower(strings.TrimSpace(cand.Title))
 	if qt != "" && ct != "" && len([]rune(qt)) >= 4 && len([]rune(ct)) >= 4 {
 		if qt == ct {
-			return 1.0, 4
-		}
-		if strings.Contains(qt, ct) || strings.Contains(ct, qt) {
-			return 0.85, 3
+			return 1
 		}
 	}
 
-	qTitleTokens := tokenizeMemoText(queryTitle)
-	cTitleTokens := tokenizeMemoText(cand.Title)
-	titleOverlap := countTokenOverlap(qTitleTokens, cTitleTokens)
-	bestScore := 0.0
-	if len(qTitleTokens) > 0 && len(cTitleTokens) > 0 && titleOverlap > 0 {
-		minLen := len(qTitleTokens)
-		if len(cTitleTokens) < minLen {
-			minLen = len(cTitleTokens)
-		}
-		ratio := float64(titleOverlap) / float64(minLen)
-		if ratio >= 0.35 && (titleOverlap >= 2 || len(qTitleTokens) == 1) {
-			bestScore = ratio
+	// Use the union so a short title or preview cannot match just by sharing a template.
+	proposedTitle, existingTitle := tokenizeMemoText(queryTitle), tokenizeMemoText(cand.Title)
+	if shared := countTokenOverlap(proposedTitle, existingTitle); shared >= 3 {
+		score := float64(shared) / float64(len(proposedTitle)+len(existingTitle)-shared)
+		if score >= 0.5 {
+			return score
 		}
 	}
 
-	qAllTokens := tokenizeMemoText(queryTitle + " " + queryContent)
-	cAllTokens := tokenizeMemoText(cand.Title + " " + cand.Content)
-	allOverlap := countTokenOverlap(qAllTokens, cAllTokens)
-	if len(qAllTokens) > 0 && len(cAllTokens) > 0 && allOverlap >= 2 {
-		minAll := len(qAllTokens)
-		if len(cAllTokens) < minAll {
-			minAll = len(cAllTokens)
-		}
-		ratio := float64(allOverlap) / float64(minAll)
-		if ratio >= 0.35 && ratio > bestScore {
-			bestScore = ratio
-		}
+	// A full copy can be a duplicate even with a different title.
+	proposedContent, existingContent := strings.TrimSpace(queryContent), strings.TrimSpace(cand.Content)
+	if len([]rune(proposedContent)) >= 32 && proposedContent == existingContent {
+		return 1
 	}
-
-	maxOverlap := titleOverlap
-	if allOverlap > maxOverlap {
-		maxOverlap = allOverlap
-	}
-	return bestScore, maxOverlap
+	return 0
 }
 
 func extractTokenFromJSON(raw []byte) string {

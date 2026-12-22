@@ -22,6 +22,7 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/vault/pin/lock", s.withInternalAuth(s.handleVaultPinLock))
 	mux.HandleFunc("POST /internal/vault/memo/connect", s.withInternalAuth(s.handleVaultMemoConnect))
 	mux.HandleFunc("POST /internal/vault/wavelink/connect", s.withInternalAuth(s.handleVaultWaveLinkConnect))
+	mux.HandleFunc("POST /internal/youtube/watch", s.withInternalAuth(s.handleYouTubeWatch))
 	mux.HandleFunc("POST /internal/youtube/sync", s.withInternalAuth(s.handleInternalYouTubeSync))
 	mux.HandleFunc("POST /internal/vault/router/oauth-start", s.withInternalAuth(s.handleVaultRouterOAuthStart))
 	mux.HandleFunc("POST /internal/vault/router/oauth-finish", s.withInternalAuth(s.handleVaultRouterOAuthFinish))
@@ -35,6 +36,7 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/backup/list", s.withInternalAuth(s.handleBackupList))
 	mux.HandleFunc("POST /internal/backup/set-key", s.withInternalAuth(s.handleBackupSetKey))
 	mux.HandleFunc("POST /internal/backup/restore", s.withInternalAuth(s.handleBackupRestore))
+	mux.HandleFunc("POST /internal/ui/action", s.withInternalAuth(s.handleDiscordUIAction))
 }
 
 type encryptedResponseRecorder struct {
@@ -141,7 +143,7 @@ func (s *Server) handleVaultPinSet(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSONOK(w, map[string]any{
 		"ok":      true,
-		"message": "Đã đặt mã PIN Root 6 số thành công (mọi phiên cũ đã được reset để bảo mật). Hãy chạy /np-unlock để mở phiên 30 ngày.",
+		"message": "Đã đặt mã PIN Root 6 số thành công (mọi phiên cũ đã được đặt lại để bảo mật). Bấm nút Mở khóa phiên 30 ngày bên dưới khi cần điều khiển từ xa.",
 	})
 }
 
@@ -238,8 +240,11 @@ func (s *Server) handleVaultMemoConnect(w http.ResponseWriter, r *http.Request) 
 		writeJSONOK(w, map[string]any{
 			"ok":       true,
 			"stage":    "need_link_confirm",
+			"alias":    in.Alias,
+			"username": user.Username,
+			"email":    user.Email,
 			"link_url": linkURL,
-			"message":  fmt.Sprintf("Đã tìm thấy tài khoản Google MemoStack **`%s`** (%s — không cần mật khẩu).\nBấm vào liên kết Tailscale riêng tư bên dưới trong vòng 10 phút để xác nhận nối với FXZ harness:\n%s", user.Username, user.Email, linkURL),
+			"message":  fmt.Sprintf("Đã tìm thấy tài khoản Google MemoStack **%s** (%s — không cần mật khẩu). Bấm nút xác nhận bên dưới trong vòng 10 phút để hoàn tất liên kết.", user.Username, user.Email),
 		})
 		return
 	}
@@ -257,7 +262,7 @@ func (s *Server) handleVaultMemoConnect(w http.ResponseWriter, r *http.Request) 
 		"ok":      true,
 		"alias":   in.Alias,
 		"email":   in.Email,
-		"message": fmt.Sprintf("Đã xác thực và lưu mã hóa tài khoản MemoStack `%s` (%s) trên server.", in.Alias, in.Email),
+		"message": fmt.Sprintf("Đã xác thực và lưu mã hóa tài khoản MemoStack **%s** (%s) an toàn trên máy chủ.", in.Alias, in.Email),
 	})
 }
 
@@ -288,8 +293,9 @@ func (s *Server) handleVaultWaveLinkConnect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSONOK(w, map[string]any{
-		"ok":      true,
-		"message": fmt.Sprintf("Đã xác thực và lưu mã hóa tài khoản WaveLink `%s` trên server.", in.Username),
+		"ok":       true,
+		"username": in.Username,
+		"message":  fmt.Sprintf("Đã xác thực và lưu mã hóa tài khoản WaveLink **%s** an toàn trên máy chủ.", in.Username),
 	})
 }
 
@@ -311,6 +317,7 @@ func (s *Server) handleInternalYouTubeSync(w http.ResponseWriter, r *http.Reques
 		"failed_count":             report.FailedCount,
 		"pending_remaining":        report.PendingRemaining,
 		"reconciled_with_wavelink": report.ReconciledWithWaveLink,
+		"coverage_warnings":        report.CoverageWarnings,
 		"playlist_errors":          report.PlaylistErrors,
 		"results":                  report.Results,
 	})

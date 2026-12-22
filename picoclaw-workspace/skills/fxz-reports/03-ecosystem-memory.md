@@ -7,14 +7,15 @@
 ```markdown
 ### 🧠 Trí nhớ tự học (<N> dài hạn · <M> gần đây)
 
-- **#1** (`preference`) Ưu tiên task Jira High trước · tin cậy **4/5**
+- **Sở thích** — Ưu tiên xử lý công việc Jira mức ưu tiên cao trước
 ```
+*(Ghi chú: luôn hiển thị theo **tên nhóm tiếng Việt** và **nội dung tự nhiên**, KHÔNG ghi `#ID` hay `mem_key` kỹ thuật.)*
 
 ## Mẫu 9: WaveLink / YouTube / MemoStack / NodePilot
 ```markdown
 ### ⚙️ <WaveLink / MemoStack / NodePilot>
 
-- **<Hạng mục>:** <Trạng thái / Giá trị>
+- **<Tên hiển thị>:** <Trạng thái / Mô tả tự nhiên>
 -# <https://...>
 ```
-*(Ghi chú: MemoStack luôn giữ `[ĐÃ ẨN - XEM TRÊN MEMOSTACK]` cho secret; WaveLink import dùng auto-tag tự động.)*
+*(Ghi chú: luôn gọi bài hát, danh sách phát, ghi chú, dịch vụ bằng **tên thật**, KHÔNG hiển thị mã ID kỹ thuật hay cú pháp lệnh; MemoStack luôn giữ `[ĐÃ ẨN - XEM TRÊN MEMOSTACK]` cho secret; WaveLink import dùng auto-tag tự động.)*
