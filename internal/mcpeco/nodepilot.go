@@ -151,10 +151,11 @@ func (c *NodePilotClient) MetricsHistory(ctx context.Context, limit int) (map[st
 	if limit <= 0 || limit > 60 {
 		limit = 20
 	}
-	db, err := c.getHSCCReadOnly()
+	db, closeFn, err := c.openHSCCQueryDB(ctx)
 	if err != nil {
 		return nil, err
 	}
+	defer closeFn()
 
 	cols, rows, err := queryGenericRows(ctx, db, `SELECT * FROM metric_samples ORDER BY rowid DESC LIMIT ?`, limit)
 	if err != nil {
@@ -173,9 +174,10 @@ func (c *NodePilotClient) AuditAndBootHistory(ctx context.Context, limit int) (m
 		limit = 15
 	}
 	var auditRows, taskRows []map[string]any
-	if db, err := c.getHSCCReadOnly(); err == nil {
+	if db, closeFn, err := c.openHSCCQueryDB(ctx); err == nil {
 		_, auditRows, _ = queryGenericRows(ctx, db, `SELECT * FROM audit_events ORDER BY rowid DESC LIMIT ?`, limit)
 		_, taskRows, _ = queryGenericRows(ctx, db, `SELECT * FROM task_executions ORDER BY rowid DESC LIMIT ?`, limit)
+		closeFn()
 	}
 	var bootEvents []store.BootEvent
 	if c.store != nil {
@@ -387,32 +389,57 @@ func (c *NodePilotClient) authorize(userID, pin string) error {
 	return c.vault.VerifyPINOrSession(uid, pin)
 }
 
-func (c *NodePilotClient) getHSCCReadOnly() (*sql.DB, error) {
+// openHSCCQueryDB opens hscc.db in standard read-only mode when WAL -shm is accessible,
+// and transparently falls back to immutable=1 when systemd ProtectSystem=strict mounts
+// the foreign directory read-only (avoiding SQLITE_CANTOPEN 14).
+func (c *NodePilotClient) openHSCCQueryDB(ctx context.Context) (*sql.DB, func(), error) {
 	c.hsccMu.Lock()
-	defer c.hsccMu.Unlock()
 	if c.hsccDB != nil {
-		return c.hsccDB, nil
+		var probe int
+		if err := c.hsccDB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1`).Scan(&probe); err == nil {
+			db := c.hsccDB
+			c.hsccMu.Unlock()
+			return db, func() {}, nil
+		}
+		_ = c.hsccDB.Close()
+		c.hsccDB = nil
 	}
-	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(3000)", c.hsccDBPath)
-	db, err := sql.Open("sqlite", dsn)
+	dsnRO := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(3000)", c.hsccDBPath)
+	if db, err := sql.Open("sqlite", dsnRO); err == nil {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		var probe int
+		if qErr := db.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1`).Scan(&probe); qErr == nil {
+			c.hsccDB = db
+			c.hsccMu.Unlock()
+			return db, func() {}, nil
+		}
+		_ = db.Close()
+	}
+	c.hsccMu.Unlock()
+
+	// Fallback for read-only filesystem namespaces (ProtectSystem=strict): open short-lived immutable snapshot.
+	dsnImm := fmt.Sprintf("file:%s?immutable=1&_pragma=query_only(1)", c.hsccDBPath)
+	db, err := sql.Open("sqlite", dsnImm)
 	if err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
 	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	if err := db.Ping(); err != nil {
+	db.SetMaxIdleConns(0)
+	var probe int
+	if err := db.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master LIMIT 1`).Scan(&probe); err != nil {
 		_ = db.Close()
-		return nil, err
+		return nil, func() {}, err
 	}
-	c.hsccDB = db
-	return db, nil
+	return db, func() { _ = db.Close() }, nil
 }
 
 func (c *NodePilotClient) readManagedTargets(ctx context.Context) []map[string]any {
-	db, err := c.getHSCCReadOnly()
+	db, closeFn, err := c.openHSCCQueryDB(ctx)
 	if err != nil {
 		return nil
 	}
+	defer closeFn()
 	_, rows, err := queryGenericRows(ctx, db, `SELECT * FROM managed_targets LIMIT 25`)
 	if err != nil {
 		return nil

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tranducanh3103/harness-agent/internal/mcpeco"
@@ -22,7 +23,53 @@ import (
 var (
 	memoHexIDRe = regexp.MustCompile(`^[0-9a-fA-F]{24}$`)
 	ghPRURLRe   = regexp.MustCompile(`(?i)github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/(\d+)`)
+
+	picoclawMCPEnvOnce sync.Once
+	picoclawMCPEnv     map[string]string
 )
+
+// uiConfigEnv reads key from process env first, falling back to MCP server env entries in picoclaw-config.json
+// so webhook-bridge can serve Jira, Lark, MemorySync, and NodePilot UI queries directly without LLM roundtrips.
+func uiConfigEnv(key string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	picoclawMCPEnvOnce.Do(func() {
+		picoclawMCPEnv = make(map[string]string)
+		cfgPath := strings.TrimSpace(os.Getenv("PICOCLAW_CONFIG"))
+		if cfgPath == "" {
+			cfgPath = "/opt/harness-agent/config/picoclaw-config.json"
+		}
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			return
+		}
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) != nil {
+			return
+		}
+		collectServers := func(container map[string]any) {
+			servers, _ := container["mcpServers"].(map[string]any)
+			if servers == nil {
+				servers, _ = container["mcp_servers"].(map[string]any)
+			}
+			for _, sRaw := range servers {
+				sm, _ := sRaw.(map[string]any)
+				envMap, _ := sm["env"].(map[string]any)
+				for ek, ev := range envMap {
+					if str, ok := ev.(string); ok && strings.TrimSpace(str) != "" {
+						picoclawMCPEnv[ek] = strings.TrimSpace(str)
+					}
+				}
+			}
+		}
+		collectServers(doc)
+		if toolsMap, ok := doc["tools"].(map[string]any); ok {
+			collectServers(toolsMap)
+		}
+	})
+	return picoclawMCPEnv[key]
+}
 
 type uiActionRequest struct {
 	Action      string   `json:"action"`
@@ -159,11 +206,11 @@ func (s *Server) handleDiscordUIAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) newNodePilotClient() *mcpeco.NodePilotClient {
-	owner := strings.TrimSpace(os.Getenv("FXZ_OWNER_DISCORD_ID"))
+	owner := uiConfigEnv("FXZ_OWNER_DISCORD_ID")
 	if owner == "" {
-		owner = strings.TrimSpace(os.Getenv("DISCORD_OWNER_USER_ID"))
+		owner = uiConfigEnv("DISCORD_OWNER_USER_ID")
 	}
-	return mcpeco.NewNodePilotClient(s.vault, s.store, os.Getenv("HSCC_DB_PATH"), owner)
+	return mcpeco.NewNodePilotClient(s.vault, s.store, uiConfigEnv("HSCC_DB_PATH"), owner)
 }
 
 func (s *Server) uiServerVitals(w http.ResponseWriter, ctx context.Context, in uiActionRequest) {
@@ -938,7 +985,7 @@ func (s *Server) uiMemoryForget(w http.ResponseWriter, ctx context.Context, in u
 		return
 	}
 	if removed {
-		if memDir := strings.TrimSpace(os.Getenv("FXZ_MEMORY_DIR")); memDir != "" {
+		if memDir := uiConfigEnv("FXZ_MEMORY_DIR"); memDir != "" {
 			_ = mcpstate.NewMemorySyncer(memDir).SyncLongTerm(ctx, s.store)
 		}
 	}
@@ -1055,9 +1102,9 @@ func (s *Server) uiWeatherSet(w http.ResponseWriter, ctx context.Context, in uiA
 }
 
 func (s *Server) uiJiraIssues(w http.ResponseWriter, ctx context.Context, in uiActionRequest) {
-	baseURL := strings.TrimSpace(os.Getenv("JIRA_BASE_URL"))
-	email := strings.TrimSpace(os.Getenv("JIRA_EMAIL"))
-	token := strings.TrimSpace(os.Getenv("JIRA_API_TOKEN"))
+	baseURL := uiConfigEnv("JIRA_BASE_URL")
+	email := uiConfigEnv("JIRA_EMAIL")
+	token := uiConfigEnv("JIRA_API_TOKEN")
 	if baseURL == "" || email == "" || token == "" {
 		writeJSONOK(w, map[string]any{"ok": false, "fallback_to_agent": true})
 		return
@@ -1094,9 +1141,9 @@ func (s *Server) uiJiraIssues(w http.ResponseWriter, ctx context.Context, in uiA
 }
 
 func (s *Server) uiJiraDetail(w http.ResponseWriter, ctx context.Context, in uiActionRequest) {
-	baseURL := strings.TrimSpace(os.Getenv("JIRA_BASE_URL"))
-	email := strings.TrimSpace(os.Getenv("JIRA_EMAIL"))
-	token := strings.TrimSpace(os.Getenv("JIRA_API_TOKEN"))
+	baseURL := uiConfigEnv("JIRA_BASE_URL")
+	email := uiConfigEnv("JIRA_EMAIL")
+	token := uiConfigEnv("JIRA_API_TOKEN")
 	if baseURL == "" || email == "" || token == "" {
 		writeJSONOK(w, map[string]any{"ok": false, "fallback_to_agent": true})
 		return
@@ -1119,19 +1166,19 @@ func (s *Server) uiJiraDetail(w http.ResponseWriter, ctx context.Context, in uiA
 }
 
 func (s *Server) uiLarkSchedule(w http.ResponseWriter, ctx context.Context, in uiActionRequest) {
-	appID := strings.TrimSpace(os.Getenv("LARK_APP_ID"))
-	appSecret := strings.TrimSpace(os.Getenv("LARK_APP_SECRET"))
+	appID := uiConfigEnv("LARK_APP_ID")
+	appSecret := uiConfigEnv("LARK_APP_SECRET")
 	if appID == "" || appSecret == "" {
 		writeJSONOK(w, map[string]any{"ok": false, "fallback_to_agent": true})
 		return
 	}
-	baseURL := strings.TrimSpace(os.Getenv("LARK_BASE_URL"))
+	baseURL := uiConfigEnv("LARK_BASE_URL")
 	if baseURL == "" {
 		baseURL = "https://open.larksuite.com"
 	}
 	tokens := lark.NewTokenManager(baseURL, appID, appSecret, nil)
 	client := lark.NewClient(baseURL, tokens, nil)
-	client.ConfigureBitable(os.Getenv("LARK_WIKI_TOKEN"), os.Getenv("LARK_BITABLE_TABLE_ID"))
+	client.ConfigureBitable(uiConfigEnv("LARK_WIKI_TOKEN"), uiConfigEnv("LARK_BITABLE_TABLE_ID"))
 
 	loc := uiICTLoc()
 	startStr := strings.TrimSpace(in.Date)
