@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -495,15 +496,29 @@ func (s *Server) uiYouTubeSync(w http.ResponseWriter, ctx context.Context, in ui
 		writeJSONError(w, http.StatusServiceUnavailable, "Hệ thống đồng bộ YouTube chưa sẵn sàng.")
 		return
 	}
+	// Other UI endpoints retain the normal server write deadline.
+	deadline := time.Now().Add(mcpeco.YouTubeSyncRunTimeout + 10*time.Second)
+	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeJSONError(w, http.StatusServiceUnavailable, "Chưa thể bắt đầu đồng bộ YouTube.")
+		return
+	}
 	yt := mcpeco.NewYouTubeClient(s.vault)
 	wl := mcpeco.NewWaveLinkClient(s.vault)
 	report, err := mcpeco.SyncYouTubePlaylistsWithOptions(ctx, s.store, yt, wl, strings.TrimSpace(in.Playlist), 15, in.ForceRescan)
-	if err != nil && len(report.Results) == 0 {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+	s.writeUISyncReport(w, report, err)
+}
+
+func (s *Server) writeUISyncReport(w http.ResponseWriter, report mcpeco.SyncReport, err error) {
+	status := report.Status(err)
+	if status == "failed" && len(report.Results) == 0 {
+		s.logger.Warn("manual youtube sync failed", "error", err)
+		writeJSONError(w, http.StatusBadGateway, "Lượt đồng bộ gặp lỗi trước khi xác nhận kết quả.")
 		return
 	}
 	writeJSONOK(w, map[string]any{
-		"ok":                  err == nil,
+		"ok":                  status == "completed" || status == "pending" || status == "no_sources",
+		"status":              status,
+		"coverage_warnings":   report.CoverageWarnings,
 		"playlists_scanned":   report.PlaylistsScanned,
 		"total_items":         report.TotalPlaylistItems,
 		"already_in_wavelink": report.AlreadyInWaveLink,

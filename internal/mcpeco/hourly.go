@@ -3,8 +3,10 @@ package mcpeco
 import (
 	"context"
 	"encoding/json"
-	"github.com/tranducanh3103/harness-agent/internal/store"
+	"errors"
 	"time"
+
+	"github.com/tranducanh3103/harness-agent/internal/store"
 )
 
 type hourlyState struct {
@@ -38,10 +40,17 @@ func hourlySync(ctx context.Context, st *store.Store, now time.Time, run func() 
 		return "", err
 	}
 	r, err := run()
-	if err != nil {
+	if errors.Is(err, store.ErrYouTubeSyncBusy) {
+		state.Empty = 0
+		if saveErr := save(); saveErr != nil {
+			return "", saveErr
+		}
+		return `{"skipped":"busy","status":"busy"}`, nil
+	}
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return "", err
 	}
-	if r.ImportedCount > 0 || r.PendingRemaining > 0 || r.FailedCount > 0 || len(r.PlaylistErrors) > 0 || len(r.CoverageWarnings) > 0 || r.PlaylistsScanned == 0 {
+	if r.Status(err) != "completed" || r.ImportedCount > 0 {
 		state.Empty = 0
 	} else {
 		state.Empty++
@@ -50,8 +59,8 @@ func hourlySync(ctx context.Context, st *store.Store, now time.Time, run func() 
 			state.RestThrough = hour + 2
 		}
 	}
-	if err = save(); err != nil {
-		return "", err
+	if saveErr := save(); saveErr != nil {
+		return "", saveErr
 	}
-	return marshalJSON(map[string]any{"playlists_scanned": r.PlaylistsScanned, "imported_count": r.ImportedCount, "pending_remaining": r.PendingRemaining, "failed_count": r.FailedCount, "playlist_errors": r.PlaylistErrors, "coverage_warnings": r.CoverageWarnings, "results": r.Results})
+	return marshalJSON(map[string]any{"status": r.Status(err), "playlists_scanned": r.PlaylistsScanned, "imported_count": r.ImportedCount, "pending_remaining": r.PendingRemaining, "failed_count": r.FailedCount, "playlist_errors": r.PlaylistErrors, "coverage_warnings": r.CoverageWarnings, "results": r.Results})
 }

@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -53,6 +54,9 @@ func (s *Server) pollYouTubeOnce(ctx context.Context, defaultChannelID string) {
 	yt := mcpeco.NewYouTubeClient(s.vault)
 	wl := mcpeco.NewWaveLinkClient(s.vault)
 	report, err := mcpeco.SyncYouTubePlaylistsDetailed(pollCtx, s.store, yt, wl, "", 10)
+	if errors.Is(err, store.ErrYouTubeSyncBusy) {
+		return
+	}
 	if err != nil {
 		s.logger.Warn("youtube watcher poll failed", "error", err, "partial_results", len(report.Results))
 	}
