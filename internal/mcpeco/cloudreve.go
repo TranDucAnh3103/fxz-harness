@@ -291,6 +291,105 @@ func (c *CloudreveClient) RefreshTokens(ctx context.Context, baseURL, refreshTok
 	return pair, nil
 }
 
+// ExchangeOAuthCode swaps a Cloudreve v4 OAuth2 authorization code (with optional PKCE code_verifier)
+// via POST /api/v4/session/oauth/token and returns the normalized token pair.
+func (c *CloudreveClient) ExchangeOAuthCode(ctx context.Context, baseURL, clientID, clientSecret, code, redirectURI, codeVerifier string) (CloudreveTokenPair, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = CloudreveLocalDefaultURL
+	}
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", strings.TrimSpace(clientID))
+	if s := strings.TrimSpace(clientSecret); s != "" {
+		form.Set("client_secret", s)
+	}
+	form.Set("code", strings.TrimSpace(code))
+	if r := strings.TrimSpace(redirectURI); r != "" {
+		form.Set("redirect_uri", r)
+	}
+	if v := strings.TrimSpace(codeVerifier); v != "" {
+		form.Set("code_verifier", v)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v4/session/oauth/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return CloudreveTokenPair{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return CloudreveTokenPair{}, fmt.Errorf("cloudreve oauth token exchange: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	if err != nil {
+		return CloudreveTokenPair{}, err
+	}
+	if resp.StatusCode >= 300 {
+		return CloudreveTokenPair{}, fmt.Errorf("cloudreve oauth HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	payload := raw
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+		var env struct {
+			Code *int            `json:"code"`
+			Msg  string          `json:"msg"`
+			Data json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(trimmed, &env) == nil && env.Code != nil {
+			if *env.Code != 0 {
+				return CloudreveTokenPair{}, fmt.Errorf("cloudreve oauth lỗi (%d): %s", *env.Code, env.Msg)
+			}
+			if len(env.Data) > 0 {
+				payload = env.Data
+			}
+		}
+	}
+
+	var out struct {
+		AccessToken           string `json:"access_token"`
+		RefreshToken          string `json:"refresh_token"`
+		ExpiresIn             int64  `json:"expires_in"`
+		RefreshTokenExpiresIn int64  `json:"refresh_token_expires_in"`
+		AccessExpires         string `json:"access_expires"`
+		RefreshExpires        string `json:"refresh_expires"`
+		Error                 string `json:"error"`
+		ErrorDescription      string `json:"error_description"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return CloudreveTokenPair{}, fmt.Errorf("decode cloudreve oauth response: %w", err)
+	}
+	if out.Error != "" {
+		return CloudreveTokenPair{}, fmt.Errorf("cloudreve oauth error: %s (%s)", out.Error, out.ErrorDescription)
+	}
+	if out.AccessToken == "" {
+		return CloudreveTokenPair{}, errors.New("cloudreve oauth succeeded but access_token missing")
+	}
+
+	now := time.Now().UTC()
+	pair := CloudreveTokenPair{
+		AccessToken:  out.AccessToken,
+		RefreshToken: out.RefreshToken,
+	}
+	if t, err := time.Parse(time.RFC3339, out.AccessExpires); err == nil {
+		pair.AccessExpires = t
+	} else if out.ExpiresIn > 0 {
+		pair.AccessExpires = now.Add(time.Duration(out.ExpiresIn) * time.Second)
+	} else {
+		pair.AccessExpires = now.Add(1 * time.Hour)
+	}
+	if t, err := time.Parse(time.RFC3339, out.RefreshExpires); err == nil {
+		pair.RefreshExpires = t
+	} else if out.RefreshTokenExpiresIn > 0 {
+		pair.RefreshExpires = now.Add(time.Duration(out.RefreshTokenExpiresIn) * time.Second)
+	} else if pair.RefreshToken != "" {
+		pair.RefreshExpires = now.Add(90 * 24 * time.Hour)
+	}
+	return pair, nil
+}
+
 // VerifyAccessToken checks GET /api/v4/user/me using the provided bearer access token and returns user email.
 func (c *CloudreveClient) VerifyAccessToken(ctx context.Context, baseURL, accessToken string) (string, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")

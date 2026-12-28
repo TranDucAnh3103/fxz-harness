@@ -42,23 +42,25 @@ type pendingRouterOAuth struct {
 // LinkPortal serves one-time web confirmation links for passwordless Google-account MemoStack linking,
 // interactive 9Router-Go OAuth provider onboarding, and Google OAuth 2.0 Web Portal.
 type LinkPortal struct {
-	mu           sync.Mutex
-	pending      map[string]pendingMemoLink
-	routerOAuths map[string]*pendingRouterOAuth
-	googleOAuths map[string]*pendingGoogleOAuth
-	server       *Server
-	stopCh       chan struct{}
-	stopOnce     sync.Once
+	mu              sync.Mutex
+	pending         map[string]pendingMemoLink
+	routerOAuths    map[string]*pendingRouterOAuth
+	googleOAuths    map[string]*pendingGoogleOAuth
+	cloudreveOAuths map[string]*pendingCloudreveOAuth
+	server          *Server
+	stopCh          chan struct{}
+	stopOnce        sync.Once
 }
 
 // NewLinkPortal constructs a LinkPortal attached to Server.
 func NewLinkPortal(s *Server) *LinkPortal {
 	return &LinkPortal{
-		pending:      make(map[string]pendingMemoLink),
-		routerOAuths: make(map[string]*pendingRouterOAuth),
-		googleOAuths: make(map[string]*pendingGoogleOAuth),
-		server:       s,
-		stopCh:       make(chan struct{}),
+		pending:         make(map[string]pendingMemoLink),
+		routerOAuths:    make(map[string]*pendingRouterOAuth),
+		googleOAuths:    make(map[string]*pendingGoogleOAuth),
+		cloudreveOAuths: make(map[string]*pendingCloudreveOAuth),
+		server:          s,
+		stopCh:          make(chan struct{}),
 	}
 }
 
