@@ -78,33 +78,41 @@ func uiConfigEnv(key string) string {
 }
 
 type uiActionRequest struct {
-	Action      string   `json:"action"`
-	UserID      string   `json:"user_id,omitempty"`
-	Scope       string   `json:"scope,omitempty"`
-	Target      string   `json:"target,omitempty"`
-	Lines       int      `json:"lines,omitempty"`
-	Limit       int      `json:"limit,omitempty"`
-	Query       string   `json:"query,omitempty"`
-	Search      string   `json:"search,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	Tag         string   `json:"tag,omitempty"`
-	Account     string   `json:"account,omitempty"`
-	ID          string   `json:"id,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Content     string   `json:"content,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	ForceCreate bool     `json:"force_create,omitempty"`
-	ForceRescan bool     `json:"force_rescan,omitempty"`
-	Playlist    string   `json:"playlist,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	Repo        string   `json:"repo,omitempty"`
-	PRNumber    int      `json:"pr_number,omitempty"`
-	Locations   string   `json:"locations,omitempty"`
-	Filter      string   `json:"filter,omitempty"`
-	IssueKey    string   `json:"issue_key,omitempty"`
-	Date        string   `json:"date,omitempty"`
-	Days        int      `json:"days,omitempty"`
-	ControlOp   string   `json:"control_op,omitempty"`
+	Action         string   `json:"action"`
+	UserID         string   `json:"user_id,omitempty"`
+	Scope          string   `json:"scope,omitempty"`
+	Target         string   `json:"target,omitempty"`
+	Lines          int      `json:"lines,omitempty"`
+	Limit          int      `json:"limit,omitempty"`
+	Query          string   `json:"query,omitempty"`
+	Search         string   `json:"search,omitempty"`
+	Category       string   `json:"category,omitempty"`
+	Tag            string   `json:"tag,omitempty"`
+	Account        string   `json:"account,omitempty"`
+	ID             string   `json:"id,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Content        string   `json:"content,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	ForceCreate    bool     `json:"force_create,omitempty"`
+	ForceRescan    bool     `json:"force_rescan,omitempty"`
+	Playlist       string   `json:"playlist,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	Repo           string   `json:"repo,omitempty"`
+	PRNumber       int      `json:"pr_number,omitempty"`
+	Locations      string   `json:"locations,omitempty"`
+	Filter         string   `json:"filter,omitempty"`
+	IssueKey       string   `json:"issue_key,omitempty"`
+	Date           string   `json:"date,omitempty"`
+	Days           int      `json:"days,omitempty"`
+	ControlOp      string   `json:"control_op,omitempty"`
+	Path           string   `json:"path,omitempty"`
+	Dst            string   `json:"dst,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	LocalPath      string   `json:"local_path,omitempty"`
+	Password       string   `json:"password,omitempty"`
+	ExpireSeconds  int      `json:"expire_seconds,omitempty"`
+	Downloads      int      `json:"downloads,omitempty"`
+	SkipSoftDelete bool     `json:"skip_soft_delete,omitempty"`
 }
 
 func uiICTLoc() *time.Location {
@@ -206,6 +214,26 @@ func (s *Server) handleDiscordUIAction(w http.ResponseWriter, r *http.Request) {
 		s.uiJiraDetail(w, ctx, in)
 	case "lark_schedule":
 		s.uiLarkSchedule(w, ctx, in)
+	case "cr_status":
+		s.uiCloudreveStatus(w, ctx)
+	case "cr_list":
+		s.uiCloudreveList(w, ctx, in)
+	case "cr_search":
+		s.uiCloudreveSearch(w, ctx, in)
+	case "cr_mkdir":
+		s.uiCloudreveMkdir(w, ctx, in)
+	case "cr_upload_local":
+		s.uiCloudreveUploadLocal(w, ctx, in)
+	case "cr_upload_url":
+		s.uiCloudreveUploadURL(w, ctx, in)
+	case "cr_shares":
+		s.uiCloudreveShares(w, ctx, in)
+	case "cr_share_create":
+		s.uiCloudreveShareCreate(w, ctx, in)
+	case "cr_delete":
+		s.uiCloudreveDelete(w, ctx, in)
+	case "cr_restore":
+		s.uiCloudreveRestore(w, ctx, in)
 	default:
 		writeJSONError(w, http.StatusBadRequest, "Thao tác không được hỗ trợ.")
 	}

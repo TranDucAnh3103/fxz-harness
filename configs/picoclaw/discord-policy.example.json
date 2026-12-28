@@ -10,7 +10,8 @@
     "REPLACE_WITH_KHOI_DONG_CHANNEL_ID": "#khoi-dong-vps",
     "REPLACE_WITH_NODEPILOT_CHANNEL_ID": "#nodepilot",
     "REPLACE_WITH_WAVELINK_CHANNEL_ID": "#wavelink",
-    "REPLACE_WITH_MEMOSTACK_CHANNEL_ID": "#memostack"
+    "REPLACE_WITH_MEMOSTACK_CHANNEL_ID": "#memostack",
+    "REPLACE_WITH_CLOUDREVE_CHANNEL_ID": "#kho-tai-lieu"
   },
   "allowed_commands_by_channel": {
     "REPLACE_WITH_CHECK_SERVER_CHANNEL_ID": [
@@ -29,7 +30,10 @@
       "google-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync", "wl-connect", "wl-import", "wl-list", "wl-stats", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_MEMOSTACK_CHANNEL_ID": [
-      "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add", "clear-chat", "fxz"
+      "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add", "cr-search", "clear-chat", "fxz"
+    ],
+    "REPLACE_WITH_CLOUDREVE_CHANNEL_ID": [
+      "cr-connect", "cr-status", "cr-ls", "cr-search", "cr-mkdir", "cr-share", "cr-shares", "clear-chat", "fxz"
     ],
     "REPLACE_WITH_DAILY_REPORT_CHANNEL_ID": [
       "daily-report", "morning", "evening", "weather", "jira", "lark", "quota", "clear-chat", "fxz"
@@ -50,6 +54,7 @@
       "google-connect", "yt-my-playlists", "yt-watch", "yt-unwatch", "yt-list", "yt-sync",
       "wl-connect", "wl-import", "wl-list", "wl-stats",
       "memo-connect", "memo-accounts", "memo-search", "memo-list", "memo-read", "memo-add",
+      "cr-connect", "cr-status", "cr-ls", "cr-search", "cr-mkdir", "cr-share", "cr-shares",
       "clear-chat", "fxz"
     ]
   }

@@ -108,6 +108,7 @@ func (lp *LinkPortal) Handler() http.Handler {
 	mux.HandleFunc("POST /link/9router", lp.handlePostRouterOAuth)
 	mux.HandleFunc("GET /link/9router/status", lp.handleGetRouterOAuthStatus)
 	lp.registerGoogleOAuthRoutes(mux)
+	lp.registerCloudreveRoutes(mux)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

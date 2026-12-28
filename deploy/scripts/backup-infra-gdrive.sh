@@ -47,6 +47,7 @@ stage = sys.argv[1]
 dbs = [
     ("/opt/harness-agent/data/webhook-bridge.db", os.path.join(stage, "webhook-bridge.db")),
     ("/home/stephen/nodepilot/data/hscc.db", os.path.join(stage, "hscc.db")),
+    ("/srv/cloudreve/data/cloudreve.db", os.path.join(stage, "cloudreve.db")),
 ]
 for src, dst in dbs:
     if os.path.exists(src):
@@ -65,6 +66,8 @@ sudo cp -a /opt/harness-agent/secrets/. "${STAGE_DIR}/harness-secrets/" 2>/dev/n
 sudo cp -a /etc/nginx/sites-available/homeserver-proxy.conf "${STAGE_DIR}/system/" 2>/dev/null || true
 sudo cp -a /home/stephen/watchtower/docker-compose.yml "${STAGE_DIR}/system/watchtower-docker-compose.yml" 2>/dev/null || true
 sudo cp -a /etc/cloudflared/homeserver-main.env "${STAGE_DIR}/system/" 2>/dev/null || true
+sudo cp -a /srv/cloudreve/data/storage_pools.json "${STAGE_DIR}/system/cloudreve-storage_pools.json" 2>/dev/null || true
+sudo cp -a /home/stephen/cloudreve/docker-compose.yml "${STAGE_DIR}/system/cloudreve-docker-compose.yml" 2>/dev/null || true
 
 # 3. Stream tar.gz -> age encrypted output
 sudo tar -C "${STAGE_DIR}" -czf - . | age -r "${AGE_PUBLIC_KEY}" -o "${TMP_FILE}"

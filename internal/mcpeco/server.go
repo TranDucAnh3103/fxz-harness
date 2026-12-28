@@ -22,6 +22,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	memo := NewMemoClient(v)
 	wl := NewWaveLinkClient(v)
 	yt := NewYouTubeClient(v)
+	cr := NewCloudreveClient(v)
 	np := NewNodePilotClient(v, st, os.Getenv("HSCC_DB_PATH"), os.Getenv("FXZ_OWNER_DISCORD_ID"))
 	nr := NewNineRouterClient(os.Getenv("NINEROUTER_BASE_URL"), os.Getenv("NINEROUTER_ENV_FILE"))
 
@@ -917,6 +918,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	})
 
 	registerWaveLinkAdminTools(srv, wl)
+	registerCloudreveTools(srv, cr, v)
 
 	// --- NodePilot + VPS Control (6 tools) ---
 	srv.Register(mcpproto.Tool{
