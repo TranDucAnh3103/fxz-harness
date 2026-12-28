@@ -920,6 +920,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	registerWaveLinkAdminTools(srv, wl)
 	registerCloudreveTools(srv, cr, v)
+	registerDiscordHistoryTools(srv, cr)
 	registerYouTubeLastSyncTool(srv, st)
 
 	// --- NodePilot + VPS Control (6 tools) ---
