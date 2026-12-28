@@ -797,6 +797,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				}
 				return "", err
 			}
+			lastSum := buildLastSyncSummary(report, err)
 			return marshalJSON(map[string]any{
 				"status":            report.Status(err),
 				"coverage_warnings": report.CoverageWarnings,
@@ -808,15 +809,15 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				"active_chunks":            report.ActiveChunks,
 				"sealed_chunks_this_run":   report.SealedChunksThisRun,
 				"new_videos_assigned":      report.NewVideosAssigned,
-				"chunk_summaries":          report.ChunkSummaries,
 				"imported_count":           report.ImportedCount,
 				"duplicate_count":          report.DuplicateCount,
 				"failed_count":             report.FailedCount,
 				"pending_remaining":        report.PendingRemaining,
 				"reconciled_with_wavelink": report.ReconciledWithWaveLink,
-				"fetch_sources":            report.FetchSources,
+				"imported":                 lastSum.Imported,
+				"duplicates":               lastSum.Duplicates,
+				"failed":                   lastSum.Failed,
 				"playlist_errors":          report.PlaylistErrors,
-				"results":                  report.Results,
 				"wavelink_web":             WaveLinkFrontendURL,
 			})
 		},
@@ -919,6 +920,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	registerWaveLinkAdminTools(srv, wl)
 	registerCloudreveTools(srv, cr, v)
+	registerYouTubeLastSyncTool(srv, st)
 
 	// --- NodePilot + VPS Control (6 tools) ---
 	srv.Register(mcpproto.Tool{
@@ -1616,6 +1618,9 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 		if finalChunks, err := st.ListPlaylistChunks(ctx, pl.PlaylistID, false); err == nil {
 			report.ChunkSummaries[pl.PlaylistID] = finalChunks
 		}
+	}
+	if !scanOnly {
+		saveLastSyncSummary(ctx, st, report, ctx.Err())
 	}
 	return report, ctx.Err()
 }
