@@ -101,6 +101,24 @@ func (s *Server) handleVaultCloudreveConnect(w http.ResponseWriter, r *http.Requ
 func (lp *LinkPortal) registerCloudreveRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /link/cloudreve", lp.handleGetCloudreveLink)
 	mux.HandleFunc("POST /link/cloudreve", lp.handlePostCloudreveLink)
+	mux.HandleFunc("GET /link/cloudreve/callback", lp.handleCloudreveOAuthCallback)
+}
+
+func (lp *LinkPortal) handleCloudreveOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	if code == "" {
+		renderPortalHTML(w, http.StatusBadRequest, "Thiếu mã xác thực", "<p>Không nhận được tham số <code>code</code> từ Cloudreve OAuth.</p>")
+		return
+	}
+	clientID := strings.TrimSpace(os.Getenv("CLOUDREVE_OAUTH_CLIENT_ID"))
+	clientSecret := strings.TrimSpace(os.Getenv("CLOUDREVE_OAUTH_CLIENT_SECRET"))
+	if clientID == "" || clientSecret == "" {
+		renderPortalHTML(w, http.StatusBadRequest, "Chưa cấu hình OAuth Client",
+			"<p>Vui lòng đặt <code>CLOUDREVE_OAUTH_CLIENT_ID</code> và <code>CLOUDREVE_OAUTH_CLIENT_SECRET</code> (từ Admin → OAuth Clients trên Cloudreve), hoặc quay lại <a href=\"/link/cloudreve\" style=\"color:#38bdf8\">dán Refresh Token thủ công</a>.</p>")
+		return
+	}
+	renderPortalHTML(w, http.StatusOK, "Đã nhận mã OAuth Cloudreve",
+		"<p>Đã nhận authorization code an toàn. Hãy hoàn tất đổi token trên cổng <a href=\"/link/cloudreve\" style=\"color:#38bdf8\">/link/cloudreve</a>.</p>")
 }
 
 func (lp *LinkPortal) handleGetCloudreveLink(w http.ResponseWriter, _ *http.Request) {
