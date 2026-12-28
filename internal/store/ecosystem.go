@@ -6,7 +6,17 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 )
+
+// QuotaAlertState persists notification deduplication and cooldown state for 9Router quota alerts.
+type QuotaAlertState struct {
+	AlertKey     string
+	Tier         string
+	RemainingPct float64
+	ResetAt      string
+	NotifiedAt   time.Time
+}
 
 // WatchedPlaylist represents a YouTube playlist watched for automatic WaveLink imports.
 type WatchedPlaylist struct {
@@ -296,6 +306,48 @@ func (s *Store) ShouldSendQuotaAlert(ctx context.Context, alertKey, tier, resetA
 // ClearQuotaAlert clears a stale alert state when quota recovers above threshold (>50%).
 func (s *Store) ClearQuotaAlert(ctx context.Context, alertKey string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM quota_alert_state WHERE alert_key = ?`, alertKey)
+	return err
+}
+
+// GetQuotaAlertState reads the persisted state and timestamp for alertKey.
+func (s *Store) GetQuotaAlertState(ctx context.Context, alertKey string) (QuotaAlertState, bool, error) {
+	var (
+		st          QuotaAlertState
+		notifiedRaw string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT alert_key, tier, remaining_pct, reset_at, notified_at FROM quota_alert_state WHERE alert_key = ?`,
+		alertKey,
+	).Scan(&st.AlertKey, &st.Tier, &st.RemainingPct, &st.ResetAt, &notifiedRaw)
+	if err == sql.ErrNoRows {
+		return QuotaAlertState{}, false, nil
+	}
+	if err != nil {
+		return QuotaAlertState{}, false, err
+	}
+	if ts, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(notifiedRaw)); parseErr == nil {
+		st.NotifiedAt = ts.UTC()
+	} else if ts, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(notifiedRaw)); parseErr == nil {
+		st.NotifiedAt = ts.UTC()
+	}
+	return st, true, nil
+}
+
+// SaveQuotaAlertState upserts a quota alert state row with an explicit UTC timestamp.
+func (s *Store) SaveQuotaAlertState(ctx context.Context, st QuotaAlertState) error {
+	notifiedAt := st.NotifiedAt.UTC()
+	if notifiedAt.IsZero() {
+		notifiedAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO quota_alert_state(alert_key, tier, remaining_pct, reset_at, notified_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(alert_key) DO UPDATE SET
+			tier = excluded.tier,
+			remaining_pct = excluded.remaining_pct,
+			reset_at = excluded.reset_at,
+			notified_at = excluded.notified_at`,
+		st.AlertKey, st.Tier, st.RemainingPct, st.ResetAt, notifiedAt.Format(time.RFC3339))
 	return err
 }
 
