@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -21,6 +22,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	memo := NewMemoClient(v)
 	wl := NewWaveLinkClient(v)
 	yt := NewYouTubeClient(v)
+	cr := NewCloudreveClient(v)
 	np := NewNodePilotClient(v, st, os.Getenv("HSCC_DB_PATH"), os.Getenv("FXZ_OWNER_DISCORD_ID"))
 	nr := NewNineRouterClient(os.Getenv("NINEROUTER_BASE_URL"), os.Getenv("NINEROUTER_ENV_FILE"))
 
@@ -760,7 +762,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 
 	srv.Register(mcpproto.Tool{
 		Name:        "yt_sync_now",
-		Description: "For count questions use scan_only=true (no imports). Answer using playlist_counts.youtube_total, never fetched counts or historical chunks. Read all available YouTube pages (set force_rescan=true when asked to rescan, including sealed chunks) and import new videos into WaveLink. Always report coverage_warnings. Never claim a full scan if coverage_warnings or playlist_errors exist. Report pending_remaining separately.",
+		Description: "For count questions use scan_only=true (no imports). Answer using playlist_counts.youtube_total, never fetched counts or historical chunks. Read all available YouTube pages (set force_rescan=true when asked to rescan, including sealed chunks) and import new videos into WaveLink. Always report coverage_warnings. Report status and confirmed counters. Never claim a full scan if coverage_warnings or playlist_errors exist. pending_remaining is for a later run. Do not imply the batch keeps running or estimate completion after the result.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -789,10 +791,14 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 				return hourlySync(ctx, st, time.Now(), func() (SyncReport, error) { return scanWatched(ctx, st, yt, wl, "", 15, false, false) })
 			}
 			report, err := scanWatched(ctx, st, yt, wl, in.Playlist, 15, in.ForceRescan, in.ScanOnly)
-			if err != nil && len(report.Results) == 0 {
+			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				if errors.Is(err, store.ErrYouTubeSyncBusy) {
+					return `{"status":"busy","message":"Đã có lượt đồng bộ đang chạy. Chưa bắt đầu lượt mới."}`, nil
+				}
 				return "", err
 			}
 			return marshalJSON(map[string]any{
+				"status":            report.Status(err),
 				"coverage_warnings": report.CoverageWarnings,
 				"playlists_scanned": report.PlaylistsScanned,
 				"playlist_counts":   report.Counts, "scan_only": in.ScanOnly, "fetched_unique_available": report.TotalPlaylistItems,
@@ -912,6 +918,7 @@ func RegisterTools(srv *mcpproto.Server, st *store.Store, v *vault.Vault, logger
 	})
 
 	registerWaveLinkAdminTools(srv, wl)
+	registerCloudreveTools(srv, cr, v)
 
 	// --- NodePilot + VPS Control (6 tools) ---
 	srv.Register(mcpproto.Tool{
@@ -1252,6 +1259,10 @@ type PlaylistCount struct {
 	Available    int  `json:"unique_available"`
 	Complete     bool `json:"complete"`
 }
+
+// YouTubeSyncRunTimeout bounds a batch across both MCP and HTTP callers.
+const YouTubeSyncRunTimeout = 5 * time.Minute
+
 type SyncReport struct {
 	Counts                 map[string]PlaylistCount         `json:"playlist_counts"`
 	CoverageWarnings       []string                         `json:"coverage_warnings,omitempty"`
@@ -1274,6 +1285,26 @@ type SyncReport struct {
 	Results                []SyncResult                     `json:"results,omitempty"`
 }
 
+// Status describes what this specific scan confirmed.
+func (r SyncReport) Status(err error) string {
+	switch {
+	case errors.Is(err, store.ErrYouTubeSyncBusy):
+		return "busy"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed_out"
+	case err != nil:
+		return "failed"
+	case len(r.PlaylistErrors) > 0 || len(r.CoverageWarnings) > 0 || r.FailedCount > 0:
+		return "partial"
+	case r.PendingRemaining > 0:
+		return "pending"
+	case r.PlaylistsScanned == 0:
+		return "no_sources"
+	default:
+		return "completed"
+	}
+}
+
 // SyncYouTubePlaylists scans watched playlists (or a single playlistFilter) and imports new videos into WaveLink.
 func SyncYouTubePlaylists(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxPerRun int) ([]SyncResult, error) {
 	report, err := SyncYouTubePlaylistsDetailed(ctx, st, yt, wl, playlistFilter, maxPerRun)
@@ -1292,10 +1323,9 @@ func SyncYouTubePlaylistsWithOptions(ctx context.Context, st *store.Store, yt *Y
 	return scanWatched(ctx, st, yt, wl, playlistFilter, maxNewImports, forceRescan, false)
 }
 func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *WaveLinkClient, playlistFilter string, maxNewImports int, forceRescan, scanOnly bool) (SyncReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, YouTubeSyncRunTimeout)
+	defer cancel()
 	if !scanOnly {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
-		defer cancel()
 		release, err := st.ClaimYouTubeSync(ctx)
 		if err != nil {
 			return SyncReport{}, err
@@ -1587,7 +1617,7 @@ func scanWatched(ctx context.Context, st *store.Store, yt *YouTubeClient, wl *Wa
 			report.ChunkSummaries[pl.PlaylistID] = finalChunks
 		}
 	}
-	return report, nil
+	return report, ctx.Err()
 }
 
 // NewServer constructs the configured mcp-ecosystem stdio server.

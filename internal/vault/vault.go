@@ -107,6 +107,7 @@ type vaultPayload struct {
 	YouTube             *YouTubeOAuth                `json:"youtube,omitempty"`
 	YouTubeAccounts     map[string]YouTubeOAuth      `json:"youtube_accounts,omitempty"`
 	GoogleWorkspace     *GoogleWorkspaceOAuth        `json:"google_workspace,omitempty"`
+	Cloudreve           *CloudreveAccount            `json:"cloudreve,omitempty"`
 	GroqAPIKey          string                       `json:"groq_api_key,omitempty"`
 	BackupAgePrivateKey string                       `json:"backup_age_private_key,omitempty"`
 	OTPChallenges       map[string]OTPChallenge      `json:"otp_challenges,omitempty"`

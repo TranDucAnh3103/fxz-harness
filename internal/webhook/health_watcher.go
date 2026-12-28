@@ -13,10 +13,13 @@ import (
 )
 
 const (
-	healthRAMWarnMiB      = 300
-	healthDiskWarnPct     = 85.0
-	healthRepeatAlertWait = 60 * time.Minute
-	artifactMaxAge        = 24 * time.Hour
+	healthRAMWarnMiB       = 300
+	healthDiskWarnPct      = 85.0
+	cloudreveDiskWarnPct   = 80.0
+	cloudreveDiskCritPct   = 90.0
+	cloudreveUploadsDirEnv = "CLOUDREVE_UPLOADS_DIR"
+	healthRepeatAlertWait  = 60 * time.Minute
+	artifactMaxAge         = 24 * time.Hour
 )
 
 // StartHealthWatcher runs a 0-token Go vitals monitor (replacing the 30-min LLM heartbeat)
@@ -54,6 +57,7 @@ func (s *Server) StartHealthWatcher(ctx context.Context, interval time.Duration,
 				return
 			}
 			issues := evaluateHealthIssues(vitals)
+			issues = append(issues, evaluateCloudreveHealth(checkCtx, s.vault)...)
 			if len(issues) == 0 {
 				if wasDegraded {
 					wasDegraded = false
@@ -225,6 +229,34 @@ func evaluateHealthIssues(v gitsys.SystemVitals) []string {
 		}
 	}
 	return issues
+}
+
+func evaluateCloudreveDiskIssue(usedPct float64, usedBytes, totalBytes uint64) string {
+	if totalBytes == 0 {
+		return ""
+	}
+	usedGiB := float64(usedBytes) / (1024 * 1024 * 1024)
+	totalGiB := float64(totalBytes) / (1024 * 1024 * 1024)
+	if usedPct >= cloudreveDiskCritPct {
+		return fmt.Sprintf("Cloudreve sắp đầy nghiêm trọng: **%.1f / %.1f GiB (%.1f%%)** (ngưỡng %.0f%% — cần mở rộng loopback image)", usedGiB, totalGiB, usedPct, cloudreveDiskCritPct)
+	}
+	if usedPct >= cloudreveDiskWarnPct {
+		return fmt.Sprintf("Cloudreve dùng cao: **%.1f / %.1f GiB (%.1f%%)** (ngưỡng %.0f%%)", usedGiB, totalGiB, usedPct, cloudreveDiskWarnPct)
+	}
+	return ""
+}
+
+func evaluateCloudreveHealth(_ context.Context, _ any) []string {
+	dir := strings.TrimSpace(os.Getenv(cloudreveUploadsDirEnv))
+	if dir == "" {
+		dir = "/srv/cloudreve/uploads"
+	}
+	if used, total, pct, ok := readPathUsagePct(dir); ok {
+		if msg := evaluateCloudreveDiskIssue(pct, used, total); msg != "" {
+			return []string{msg}
+		}
+	}
+	return nil
 }
 
 // StartMaintenanceLoop periodically truncates the SQLite WAL and prunes stale MCP artifact files.

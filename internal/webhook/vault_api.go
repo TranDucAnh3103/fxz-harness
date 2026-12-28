@@ -22,6 +22,7 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/vault/pin/lock", s.withInternalAuth(s.handleVaultPinLock))
 	mux.HandleFunc("POST /internal/vault/memo/connect", s.withInternalAuth(s.handleVaultMemoConnect))
 	mux.HandleFunc("POST /internal/vault/wavelink/connect", s.withInternalAuth(s.handleVaultWaveLinkConnect))
+	s.registerCloudreveVaultRoutes(mux)
 	mux.HandleFunc("POST /internal/youtube/watch", s.withInternalAuth(s.handleYouTubeWatch))
 	mux.HandleFunc("POST /internal/youtube/sync", s.withInternalAuth(s.handleInternalYouTubeSync))
 	mux.HandleFunc("POST /internal/vault/router/oauth-start", s.withInternalAuth(s.handleVaultRouterOAuthStart))
@@ -40,10 +41,13 @@ func (s *Server) registerVaultRoutes(mux *http.ServeMux) {
 }
 
 type encryptedResponseRecorder struct {
-	status int
-	buf    bytes.Buffer
-	header http.Header
+	status   int
+	buf      bytes.Buffer
+	header   http.Header
+	original http.ResponseWriter
 }
+
+func (r *encryptedResponseRecorder) Unwrap() http.ResponseWriter { return r.original }
 
 func (r *encryptedResponseRecorder) Header() http.Header { return r.header }
 func (r *encryptedResponseRecorder) WriteHeader(code int) {
@@ -104,7 +108,7 @@ func (s *Server) withInternalAuth(next http.HandlerFunc) http.HandlerFunc {
 			r.Body = io.NopCloser(bytes.NewReader(plain))
 			r.ContentLength = int64(len(plain))
 
-			rec := &encryptedResponseRecorder{header: make(http.Header)}
+			rec := &encryptedResponseRecorder{header: make(http.Header), original: w}
 			next(rec, r)
 			status := rec.status
 			if status == 0 {

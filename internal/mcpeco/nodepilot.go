@@ -43,6 +43,7 @@ var (
 		"wavelink-backend":      true,
 		"memostack-api":         true,
 		"memostack-db":          true,
+		"cloudreve-backend":     true,
 		"homeserver-watchtower": true,
 	}
 	tunnelRegex = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
@@ -118,10 +119,12 @@ func (c *NodePilotClient) Overview(ctx context.Context) (map[string]any, error) 
 // ReadAllTunnelURLs returns the permanent Cloudflare Named Tunnel domains on homeserver310306.
 func ReadAllTunnelURLs() map[string]string {
 	return map[string]string{
-		"wavelink":  "https://api-wavelink.stephen.id.vn",
-		"memostack": "https://api-memostack.stephen.id.vn",
-		"nodepilot": "https://nodepilot.stephen.id.vn",
-		"9router":   "https://9router.stephen.id.vn",
+		"wavelink":            "https://api-wavelink.stephen.id.vn",
+		"memostack":           "https://api-memostack.stephen.id.vn",
+		"nodepilot":           "https://nodepilot.stephen.id.vn",
+		"9router":             "https://9router.stephen.id.vn",
+		"cloudreve":           CloudreveWebURL,
+		"cloudreve_tailscale": CloudreveTailscaleURL,
 	}
 }
 
@@ -336,6 +339,12 @@ func (c *NodePilotClient) ControlStack(ctx context.Context, userID, pin, stack, 
 			return nil, fmt.Errorf("stack nodepilot chỉ hỗ trợ start hoặc restart")
 		}
 		run("hscc-api "+action, "sudo", "-n", "/usr/bin/systemctl", action, "hscc-api")
+	case "cloudreve":
+		if action == "restart" {
+			run("cloudreve compose restart", "docker", "compose", "-f", "/home/stephen/cloudreve/docker-compose.yml", "restart")
+		} else {
+			run("cloudreve compose up -d", "docker", "compose", "-f", "/home/stephen/cloudreve/docker-compose.yml", "up", "-d")
+		}
 	case "tunnels":
 		run("cloudflared-homeserver restart (locked *.stephen.id.vn domains)", "sudo", "-n", "/usr/bin/systemctl", "restart", "cloudflared-homeserver")
 	case "all":

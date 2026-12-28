@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -77,33 +78,41 @@ func uiConfigEnv(key string) string {
 }
 
 type uiActionRequest struct {
-	Action      string   `json:"action"`
-	UserID      string   `json:"user_id,omitempty"`
-	Scope       string   `json:"scope,omitempty"`
-	Target      string   `json:"target,omitempty"`
-	Lines       int      `json:"lines,omitempty"`
-	Limit       int      `json:"limit,omitempty"`
-	Query       string   `json:"query,omitempty"`
-	Search      string   `json:"search,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	Tag         string   `json:"tag,omitempty"`
-	Account     string   `json:"account,omitempty"`
-	ID          string   `json:"id,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Content     string   `json:"content,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	ForceCreate bool     `json:"force_create,omitempty"`
-	ForceRescan bool     `json:"force_rescan,omitempty"`
-	Playlist    string   `json:"playlist,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	Repo        string   `json:"repo,omitempty"`
-	PRNumber    int      `json:"pr_number,omitempty"`
-	Locations   string   `json:"locations,omitempty"`
-	Filter      string   `json:"filter,omitempty"`
-	IssueKey    string   `json:"issue_key,omitempty"`
-	Date        string   `json:"date,omitempty"`
-	Days        int      `json:"days,omitempty"`
-	ControlOp   string   `json:"control_op,omitempty"`
+	Action         string   `json:"action"`
+	UserID         string   `json:"user_id,omitempty"`
+	Scope          string   `json:"scope,omitempty"`
+	Target         string   `json:"target,omitempty"`
+	Lines          int      `json:"lines,omitempty"`
+	Limit          int      `json:"limit,omitempty"`
+	Query          string   `json:"query,omitempty"`
+	Search         string   `json:"search,omitempty"`
+	Category       string   `json:"category,omitempty"`
+	Tag            string   `json:"tag,omitempty"`
+	Account        string   `json:"account,omitempty"`
+	ID             string   `json:"id,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	Content        string   `json:"content,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	ForceCreate    bool     `json:"force_create,omitempty"`
+	ForceRescan    bool     `json:"force_rescan,omitempty"`
+	Playlist       string   `json:"playlist,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	Repo           string   `json:"repo,omitempty"`
+	PRNumber       int      `json:"pr_number,omitempty"`
+	Locations      string   `json:"locations,omitempty"`
+	Filter         string   `json:"filter,omitempty"`
+	IssueKey       string   `json:"issue_key,omitempty"`
+	Date           string   `json:"date,omitempty"`
+	Days           int      `json:"days,omitempty"`
+	ControlOp      string   `json:"control_op,omitempty"`
+	Path           string   `json:"path,omitempty"`
+	Dst            string   `json:"dst,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	LocalPath      string   `json:"local_path,omitempty"`
+	Password       string   `json:"password,omitempty"`
+	ExpireSeconds  int      `json:"expire_seconds,omitempty"`
+	Downloads      int      `json:"downloads,omitempty"`
+	SkipSoftDelete bool     `json:"skip_soft_delete,omitempty"`
 }
 
 func uiICTLoc() *time.Location {
@@ -205,6 +214,26 @@ func (s *Server) handleDiscordUIAction(w http.ResponseWriter, r *http.Request) {
 		s.uiJiraDetail(w, ctx, in)
 	case "lark_schedule":
 		s.uiLarkSchedule(w, ctx, in)
+	case "cr_status":
+		s.uiCloudreveStatus(w, ctx)
+	case "cr_list":
+		s.uiCloudreveList(w, ctx, in)
+	case "cr_search":
+		s.uiCloudreveSearch(w, ctx, in)
+	case "cr_mkdir":
+		s.uiCloudreveMkdir(w, ctx, in)
+	case "cr_upload_local":
+		s.uiCloudreveUploadLocal(w, ctx, in)
+	case "cr_upload_url":
+		s.uiCloudreveUploadURL(w, ctx, in)
+	case "cr_shares":
+		s.uiCloudreveShares(w, ctx, in)
+	case "cr_share_create":
+		s.uiCloudreveShareCreate(w, ctx, in)
+	case "cr_delete":
+		s.uiCloudreveDelete(w, ctx, in)
+	case "cr_restore":
+		s.uiCloudreveRestore(w, ctx, in)
 	default:
 		writeJSONError(w, http.StatusBadRequest, "Thao tác không được hỗ trợ.")
 	}
@@ -495,15 +524,29 @@ func (s *Server) uiYouTubeSync(w http.ResponseWriter, ctx context.Context, in ui
 		writeJSONError(w, http.StatusServiceUnavailable, "Hệ thống đồng bộ YouTube chưa sẵn sàng.")
 		return
 	}
+	// Other UI endpoints retain the normal server write deadline.
+	deadline := time.Now().Add(mcpeco.YouTubeSyncRunTimeout + 10*time.Second)
+	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeJSONError(w, http.StatusServiceUnavailable, "Chưa thể bắt đầu đồng bộ YouTube.")
+		return
+	}
 	yt := mcpeco.NewYouTubeClient(s.vault)
 	wl := mcpeco.NewWaveLinkClient(s.vault)
 	report, err := mcpeco.SyncYouTubePlaylistsWithOptions(ctx, s.store, yt, wl, strings.TrimSpace(in.Playlist), 15, in.ForceRescan)
-	if err != nil && len(report.Results) == 0 {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+	s.writeUISyncReport(w, report, err)
+}
+
+func (s *Server) writeUISyncReport(w http.ResponseWriter, report mcpeco.SyncReport, err error) {
+	status := report.Status(err)
+	if status == "failed" && len(report.Results) == 0 {
+		s.logger.Warn("manual youtube sync failed", "error", err)
+		writeJSONError(w, http.StatusBadGateway, "Lượt đồng bộ gặp lỗi trước khi xác nhận kết quả.")
 		return
 	}
 	writeJSONOK(w, map[string]any{
-		"ok":                  err == nil,
+		"ok":                  status == "completed" || status == "pending" || status == "no_sources",
+		"status":              status,
+		"coverage_warnings":   report.CoverageWarnings,
 		"playlists_scanned":   report.PlaylistsScanned,
 		"total_items":         report.TotalPlaylistItems,
 		"already_in_wavelink": report.AlreadyInWaveLink,
