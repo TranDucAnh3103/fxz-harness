@@ -108,9 +108,11 @@ func main() {
 	}
 
 	quotaPollSec := parseIntervalSec("QUOTA_POLL_INTERVAL_SEC", 300, 60)
-	whSrv.StartQuotaWatcher(
+	quotaCooldownSec := parseIntervalSec("QUOTA_ALERT_COOLDOWN_SEC", 14400, 300)
+	whSrv.StartQuotaWatcherWithCooldown(
 		workerCtx,
 		time.Duration(quotaPollSec)*time.Second,
+		time.Duration(quotaCooldownSec)*time.Second,
 		os.Getenv("NINEROUTER_BASE_URL"),
 		os.Getenv("NINEROUTER_ENV_FILE"),
 		os.Getenv("DISCORD_ANNOUNCE_CHANNEL_ID"),
